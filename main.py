@@ -87,7 +87,11 @@ def main(argv=None):
     args = _parse_args(argv)
     use_panel = _want_panel(args)
 
-    from utils import game_relay, game_tunnel
+    from utils import admin as admin_cfg
+    from utils import game_relay, game_tunnel, server_options
+
+    server_options.ensure_file()
+    admin_cfg.ensure_file()
 
     game_tunnel.apply_runtime()
     if game_tunnel.enabled():

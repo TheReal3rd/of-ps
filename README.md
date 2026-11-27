@@ -23,6 +23,53 @@ This fork adds hosting and client-join behavior on top of that:
 - **Roles and extra commands.** `admin` > `mod` > `player`. Admins are `admin.json`. Mods can be set in game. Added commands include `mail`, `announce`, `ban`, `unban`, `mute`, `unmute`, `setrole`, and `find`.
 - **Packet trace.** While `PACKET_TRACE_ENABLED` is on, decoded game packets are appended under `.of-packet-trace/` (gitignored). `OF_PACKET_TRACE_DIR` overrides the folder.
 
+## Gameplay fixes versus upstream
+
+Upstream handlers often answered the packet but left the client UI stuck, charged the wrong cost, or wrote a flag the next login could not read. The fixes below are in the handlers and trackers, not only in the admin tools.
+
+**Login, tutorial, and plaza**
+
+- Login always returns to the plaza (`9999`). Garden Day (`1`) no longer sticks as the spawn scene. The last plaza channel is restored.
+- Leaving the windmill tutorial (`id` 9) clears the tutorial gate before the heavy reward grant, and the reply is sent first. Upstream could block that response for 10–25 seconds and drop the player back into scene `100` on reconnect.
+- Joining another player's plaza works when the client sends only `target_player_label` and `scene_id` 0. Open-world channels stay on channel `1`, so a player is not stranded on a private channel.
+- Banned accounts are rejected before the session attaches. A second login kicks the previous session. Mute is applied again after login so chat stays blocked.
+- Unlock tip panels (umbrella, glide, double jump, and similar) are marked seen after the first notice, so login does not reopen every tip.
+
+**Quests and commissions**
+
+- Accepting a commission pushes `QuestNotice` before progress advances, so the board shows it as accepted.
+- Claim requires the quest to be completed. Old rows that were marked finished without a claim are repaired first. The official transition is Completed, then Finish after the reward.
+- Daily quests keep the same roll for the rest of the day and top up to the configured count. The client gets the day-bonus slots it expects on `QuestNotice`.
+
+**Characters, fashion, and actions**
+
+- Appearance updates apply only the fields the client sent. An equipped vehicle is copied onto the scene player so the ride UI appears.
+- Dye uses the private-server cost (default 1) instead of wiping a stack at the official cost of 5. Fixed dyes keep their color. Saving a dye grows the scheme list and refreshes the worn piece.
+- Multiplayer emotes accept the live client's status values, check intimacy, and tell both players to play the animation. A decline is sent back to the requester.
+- Vehicle seats are stored and replayed on the next scene load, the same way chairs already were.
+
+**Life skills and fishing**
+
+- Life-skill study can be force-finished without a follow-up notice that restarts the cooldown on the client. The response lists every owned skill so the client replaces its local copy.
+- A new life level cannot start while the previous study timer is still running, unless the player pays to skip it.
+- Fishing checks bait and stamina first, returns immediately, and only removes bait when a catch succeeds. Cancelling a cast does not still grant that cast's loot.
+
+**Achievements, Master track, and shops**
+
+- Achievement dates come from real finish times. Old rows that stored `1` as a boolean no longer show up as a fake date.
+- Salvager Master unlock is one purchase. The character flag is set before `buy_times`, and a crash mid-buy no longer leaves the shop "already bought" while the track stays locked. Shop info heals that stuck state.
+- Master rewards roll back the claim if the grant fails. The character card is refreshed so the reward index matches.
+- Items granted with `give all` still register as abilities. Login does not treat that bag as permission to skip the tutorial.
+
+**Gacha balls, chests, photos, and chat**
+
+- Gacha-ball (activity turntable) pulls charge the discounted price, and only for pulls that succeed. A 10-pull that runs out of coins does not keep the cost of the pulls that did not happen. Emptying the theme grants the remaining slots.
+- Pity is reported for special and guarantee banners, not only banners that have a guarantee pool id.
+- Opened chests always drop something.
+- Photo uploads store the original bytes and answer the CDN request as an image, including the thumbnail URL.
+- Plaza likes name the owner and keep a separate daily budget for each owner.
+- Chat commands are not broadcast as normal chat. A muted player can still use commands. Staff tags are shown to other players only. Chat history loads through `safe_pickle` instead of crashing on a bad blob.
+
 ## Deployment
 
 ### 1. Install Protocol Buffers

@@ -97,14 +97,41 @@ class SendCodeRequest(BaseModel):
 
 
 class RegisterRequest(BaseModel):
-    email: str
-    code: str
     username: str
     password: str
+    email: str = ""
+    code: str = ""
 
 
 def millis() -> int:
     return round(time.time() * 1000)
+
+
+def _register_with_password(body: RegisterRequest) -> dict:
+    """Create an account from a username and password. No email."""
+    username = str(body.username or "").strip()
+    password = str(body.password or "")
+    min_len = login_security.min_password_length()
+    if not username:
+        return {"success": False, "msg": "Please enter a username."}
+    if len(username.encode("utf-8")) > 48:
+        return {"success": False, "msg": "Username must be at most 48 bytes."}
+    if not password or len(password) < min_len:
+        return {
+            "success": False,
+            "msg": f"Password must be at least {min_len} characters.",
+        }
+    if db.username_taken(username):
+        return {"success": False, "msg": "Username is already taken."}
+    if db.get_player_name_exists(username):
+        return {
+            "success": False,
+            "msg": "Username is already used as a player name.",
+        }
+    user = db.register_sdk_user(username, password, "")
+    if not user:
+        return {"success": False, "msg": "Could not create account. Try again."}
+    return _login_success_payload(user)
 
 
 def _login_success_payload(user: dict) -> dict:
@@ -695,12 +722,7 @@ async def api_register(request: Request, body: RegisterRequest):
         return limited
 
     if not server_options.email_login_enabled():
-        return _json(
-            {
-                "success": False,
-                "msg": "Email registration is disabled. Use the testing login.",
-            }
-        )
+        return _json(_register_with_password(body))
 
     email = email_auth.normalize_email(body.email)
     username = str(body.username or "").strip()

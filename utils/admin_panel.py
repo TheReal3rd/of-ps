@@ -265,6 +265,11 @@ button.warn {{ background:#8a3d3d; }}
 .catalog button:hover {{ background:#24343c; }}
 .row {{ display:flex; gap:8px; }}
 .row > * {{ flex:1; }}
+.settings {{ display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:10px; }}
+.setting {{ background:#12181e; border:1px solid #2c3944; border-radius:8px; padding:8px; }}
+.setting .check {{ display:flex; align-items:center; gap:8px; }}
+.setting .check input {{ width:auto; }}
+.small {{ color:#8ea0ad; font-size:12px; margin:4px 0 0; }}
 table {{ width:100%; border-collapse:collapse; }}
 td, th {{ text-align:left; padding:6px 4px; border-bottom:1px solid #2c3944; vertical-align:top; }}
 code {{ word-break:break-all; }}
@@ -289,6 +294,100 @@ def _login_page(error: str = "") -> bytes:
 </form>
 """
     return _page("Admin sign in", body)
+
+
+def _settings_html(csrf: str) -> str:
+    from utils import config_flags
+
+    flags = config_flags.read_flags()
+    groups: dict[str, list[str]] = {}
+    for name, (scope, desc) in config_flags.MANAGED_FLAGS.items():
+        value = flags.get(name)
+        groups.setdefault(scope, []).append(_setting_field(name, desc, value))
+    blocks = []
+    for scope, fields in groups.items():
+        blocks.append(f"<h3>{html.escape(scope)}</h3>" + "".join(fields))
+    return f"""
+<form class="span2" method="post" action="/config">
+<h2>Server configuration</h2>
+<p class="small">Port binds and TLS apply after a restart. Other options apply on the next request.</p>
+<input type="hidden" name="csrf" value="{html.escape(csrf)}">
+{''.join(blocks)}
+<button type="submit">Save configuration</button>
+</form>
+"""
+
+
+def _setting_field(name: str, desc: str, value) -> str:
+    label = html.escape(name)
+    hint = html.escape(desc)
+    if isinstance(value, bool):
+        checked = " checked" if value else ""
+        return (
+            f"<div class='setting'><label>{label}</label>"
+            f"<input type='hidden' name='{label}' value='0'>"
+            f"<label class='check'><input type='checkbox' name='{label}' value='1'{checked}> On</label>"
+            f"<p class='small'>{hint}</p></div>"
+        )
+    if isinstance(value, int):
+        return (
+            f"<div class='setting'><label for='cfg-{label}'>{label}</label>"
+            f"<input id='cfg-{label}' name='{label}' type='number' value='{int(value)}'>"
+            f"<p class='small'>{hint}</p></div>"
+        )
+    if name == "CENSORSHIP_MODE":
+        current = str(value or "block")
+        options = "".join(
+            f"<option value='{mode}'{' selected' if current == mode else ''}>{mode}</option>"
+            for mode in ("block", "replace")
+        )
+        return (
+            f"<div class='setting'><label for='cfg-{label}'>{label}</label>"
+            f"<select id='cfg-{label}' name='{label}'>{options}</select>"
+            f"<p class='small'>{hint}</p></div>"
+        )
+    secret = name in ("EMAIL_LOGIN_SMTP_PASSWORD", "DISCORD_REPORT_WEBHOOK_URL")
+    shown = "" if secret else html.escape(str(value or ""))
+    kind = "password" if secret else "text"
+    placeholder = "Leave blank to keep the current value" if secret else ""
+    return (
+        f"<div class='setting'><label for='cfg-{label}'>{label}</label>"
+        f"<input id='cfg-{label}' name='{label}' type='{kind}' value='{shown}' placeholder='{placeholder}'>"
+        f"<p class='small'>{hint}</p></div>"
+    )
+
+
+def _save_settings(form: dict[str, str]) -> str:
+    from utils import config_flags
+
+    current = config_flags.read_flags()
+    changed: list[str] = []
+    for name in config_flags.MANAGED_FLAGS:
+        if name not in current:
+            continue
+        old = current[name]
+        if isinstance(old, bool):
+            new = str(form.get(name) or "0") == "1"
+        elif isinstance(old, int):
+            try:
+                new = int(str(form.get(name) or "").strip())
+            except ValueError:
+                return f"{name} must be a number."
+        else:
+            raw = str(form.get(name) if form.get(name) is not None else "")
+            if name in ("EMAIL_LOGIN_SMTP_PASSWORD", "DISCORD_REPORT_WEBHOOK_URL") and not raw.strip():
+                continue
+            new = raw.strip() if name != "EMAIL_LOGIN_SMTP_PASSWORD" else raw
+        if new == old:
+            continue
+        try:
+            config_flags.write_flag(name, new)
+        except Exception as exc:
+            return f"Could not save {name}: {exc}"
+        changed.append(name)
+    if not changed:
+        return "No configuration changes."
+    return "Saved " + ", ".join(changed) + "."
 
 
 def _panel_page(session: dict, flash: str = "") -> bytes:
@@ -396,6 +495,7 @@ def _panel_page(session: dict, flash: str = "") -> bytes:
 </div>
 <button type="submit">Send mail</button>
 </form>
+{_settings_html(session["csrf"])}
 <form method="post" action="/schedule">
 <h2>Schedule</h2>
 <input type="hidden" name="csrf" value="{csrf}">
@@ -622,6 +722,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return "Mail needs a recipient, title, and message."
             head = target if not items else f"{target} {items}"
             return cmd.run_command(f"mail {head} | {title} | {message}") or "Sent."
+        if path == "/config":
+            return _save_settings(form)
         if path == "/player":
             return _player_action(form)
         if path == "/command":

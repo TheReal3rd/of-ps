@@ -47,10 +47,10 @@
     </div>
 
     <div id="registerPanel" class="hidden">
-      <label for="regEmail">Email</label>
-      <input id="regEmail" type="email" placeholder="you@example.com" autocomplete="email">
-      <label for="regCode">Verification code</label>
-      <div class="code-row">
+      <label for="regEmail" class="email-only">Email</label>
+      <input id="regEmail" class="email-only" type="email" placeholder="you@example.com" autocomplete="email">
+      <label for="regCode" class="email-only">Verification code</label>
+      <div class="code-row email-only">
         <input id="regCode" placeholder="Code" autocomplete="one-time-code">
         <button type="button" id="sendCodeBtn" class="secondary">Send code</button>
       </div>
@@ -201,15 +201,13 @@
             ? 'Remember username and password'
             : 'Remember username';
           var sslNote = (mode && mode.ssl) ? ' TLS/HTTPS is on.' : '';
-          if (emailLogin) {
-            emailTabs.classList.remove('hidden');
-            modeNote.textContent = 'Email registration is enabled. New players must verify an email.' + sslNote;
-          } else {
-            emailTabs.classList.add('hidden');
-            registerPanel.classList.add('hidden');
-            loginPanel.classList.remove('hidden');
-            modeNote.textContent = 'Testing login: first use of a username creates the account.' + sslNote;
-          }
+          emailTabs.classList.remove('hidden');
+          document.querySelectorAll('.email-only').forEach(function(el){
+            el.classList.toggle('hidden', !emailLogin);
+          });
+          modeNote.textContent = emailLogin
+            ? 'New players verify an email, then choose a username and password.' + sslNote
+            : 'Create an account with a username and password.' + sslNote;
           document.getElementById('regPassword').placeholder = 'Password (min ' + minPasswordLength + ')';
         })
         .catch(function(){
@@ -290,8 +288,8 @@
         const code = (document.getElementById('regCode').value || '').trim();
         const username = (document.getElementById('regUsername').value || '').trim();
         const password = (document.getElementById('regPassword').value || '').trim();
-        if (!email) { showMessage('Please enter your email.', true); return; }
-        if (!code) { showMessage('Please enter the verification code.', true); return; }
+        if (emailLogin && !email) { showMessage('Please enter your email.', true); return; }
+        if (emailLogin && !code) { showMessage('Please enter the verification code.', true); return; }
         if (!username) { showMessage('Please enter a username.', true); return; }
         if (!password || password.length < minPasswordLength) {
           showMessage('Password must be at least ' + minPasswordLength + ' characters.', true);
