@@ -1,5 +1,16 @@
 # of-ps
 
+这是 [byzp/of-ps](https://github.com/byzp/of-ps) 的分支。英文说明见 [README.md](./README.md)。
+
+相对上游，本分支增加了：
+
+- 独立端口 `21110` 的管理面板（公告、邮件、定时命令、踢人、封禁、禁言）。不占用游戏 HTTP `21000` 和游戏 TCP `11033`。
+- 无图形界面可启动：`python main.py --no-panel`。缺少 tkinter 不会再把进程打崩。
+- 远程玩家经本机 `127.0.0.1` 进入，再由 TLS 端口 `21011` 接到这台服务器。
+- 登录口令改为 PBKDF2，照片按原图返回，广场点赞按每位园主单独计算每日次数并显示园主名字。
+- 可选的每月轮换两个不同的限定卡池（`GACHA_BANNER_ROTATE`，默认关）。
+- `ForceUpdateConfig.json` 使用与客户端一致的版本，而不是把玩家送到商店。
+
 ## 部署方法
 
 1. 项目使用 Protocol Buffers 定义网络通信格式。需要先安装 `protoc` 编译器，将项目中的协议文件（`proto/net.proto`）编译为Python可用的代码。
