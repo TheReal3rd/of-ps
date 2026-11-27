@@ -1,7 +1,9 @@
 import logging
+import threading
+import traceback
+from collections import deque
 from typing import Dict
 from concurrent.futures import ThreadPoolExecutor
-import traceback
 
 from network.packet_handler import PacketHandler
 from utils.scanner import scan_handlers
@@ -22,10 +24,12 @@ id_to_name = {
 class PacketFactory:
     _handlers: Dict[int, PacketHandler] = {}
     _executor: ThreadPoolExecutor = None
-
-    # Ordered on the calling session thread (per-connection sequencing).
-    # Other sessions keep running in parallel; heavy work must not hold lock_db long.
-    _SYNC_CMDS = frozenset((1001, 1003, 1005))
+    # One lane per connection so a login burst is answered in the order the
+    # client sent it. Parallel handlers on the same socket reordered replies
+    # and the client resent the whole sync set until its login timer fired.
+    _lane_lock = threading.Lock()
+    _lanes: dict[int, deque] = {}
+    _lane_running: set[int] = set()
 
     @classmethod
     def initialize_handlers(cls, package_name: str):
@@ -57,18 +61,11 @@ class PacketFactory:
         packet_trace.trace("recv", msg_id, session, packet_id, data)
 
         if handler:
-            if (
-                msg_id in cls._SYNC_CMDS
-                or msg_id in Config.DUNGEON_ORDERED_MESSAGE_IDS
-                or (session.dungeon[0] and msg_id in Config.DUNGEON_POINT_MESSAGE_IDS)
-            ):
-                # 登录链路及副本状态按收包顺序执行，结算不能被退出/重进抢先。
+            # Keepalive must not wait behind the login snapshot.
+            if msg_id == MsgId.PlayerPingReq:
                 cls._handle_packet(handler, session, data, packet_id, msg_id)
             else:
-                # 其余全部并发(钓鱼等延迟语义由 handler 自行用 Timer 实现)
-                cls._executor.submit(
-                    cls._handle_packet, handler, session, data, packet_id, msg_id
-                )
+                cls._enqueue(session, handler, data, packet_id, msg_id)
         else:
             logger.warning(f"No handler found for msg_id: {msg_id}")
             packet_trace.trace_missing(msg_id, data, session, packet_id)
@@ -91,6 +88,42 @@ class PacketFactory:
                 notify_system(session, f"[Error] {area}: no handler registered")
             except Exception:
                 logger.debug("system chat missing-handler notify failed", exc_info=True)
+
+    @classmethod
+    def _enqueue(cls, session, handler, data, packet_id, msg_id):
+        key = id(session)
+        start = False
+        with cls._lane_lock:
+            lane = cls._lanes.get(key)
+            if lane is None:
+                lane = deque()
+                cls._lanes[key] = lane
+            lane.append((handler, data, packet_id, msg_id))
+            if key not in cls._lane_running:
+                cls._lane_running.add(key)
+                start = True
+        if start and cls._executor is not None:
+            cls._executor.submit(cls._drain, key, session)
+        elif start:
+            cls._drain(key, session)
+
+    @classmethod
+    def _drain(cls, key, session):
+        try:
+            while True:
+                with cls._lane_lock:
+                    lane = cls._lanes.get(key)
+                    if not lane or not getattr(session, "running", True):
+                        cls._lane_running.discard(key)
+                        cls._lanes.pop(key, None)
+                        return
+                    handler, data, packet_id, msg_id = lane.popleft()
+                cls._handle_packet(handler, session, data, packet_id, msg_id)
+        except Exception:
+            logger.exception("session packet lane failed")
+            with cls._lane_lock:
+                cls._lane_running.discard(key)
+                cls._lanes.pop(key, None)
 
     @classmethod
     def _handle_packet(cls, handler, session, data: bytes, packet_id: int, msg_id: int):

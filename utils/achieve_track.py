@@ -532,29 +532,71 @@ Config.ACHIEVE_TRACK_SCOPED_COUNTER_PREFIX.update(
 )
 
 
+_synced_pids: set[int] = set()
+_synced_lock = threading.Lock()
+
+
+def ensure_scoped_sync(session):
+    """Backfill scoped counters once per player, not on every group query.
+
+    GetAchieveOneGroup used to rewrite progress and push finish notices for
+    each group the client asked about. The client treated those notices as
+    new progress and asked again until the login timer expired.
+    """
+    pid = int(getattr(session, "player_id", 0) or 0)
+    if pid <= 0:
+        return
+    with _synced_lock:
+        if pid in _synced_pids:
+            return
+        _synced_pids.add(pid)
+    try:
+        sync_scoped_progress(session)
+    except Exception:
+        with _synced_lock:
+            _synced_pids.discard(pid)
+        raise
+
+
 def sync_scoped_progress(session, achieve_ids=None):
     """将历史作用域计数回填到通用 Achieve 记录。
 
     旧版本只在作用域成就达标时写 Achieve.count, 当前事件更新已会逐次
     写入; 此同步让升级前保存在 player_kv 的世界/场景进度在查询时可见。
+    One namespace read covers every world counter. Rows with no stored
+    count are skipped so a new account does not walk the whole table.
     """
     wanted = set(achieve_ids) if achieve_ids is not None else None
+    pid = session.player_id
+    kv = db.get_kv_ns(pid, "ach")
+    pending = []
+    for ctype, prefix in Config.ACHIEVE_TRACK_SCOPED_COUNTER_PREFIX.items():
+        for aid, param, target in _index().get(ctype) or ():
+            if wanted is not None and aid not in wanted:
+                continue
+            if not param:
+                continue
+            count = int(kv.get(f"w:{prefix}:{param[0]}") or 0)
+            if count <= 0:
+                continue
+            pending.append((aid, count, target))
+    if not pending:
+        return
+    blobs = db.get_achieves(pid, [aid for aid, _, _ in pending])
     with batch(session):
-        pid = session.player_id
-        for ctype, prefix in Config.ACHIEVE_TRACK_SCOPED_COUNTER_PREFIX.items():
-            for aid, param, target in _index().get(ctype) or ():
-                if wanted is not None and aid not in wanted:
-                    continue
-                if not param:
-                    continue
-                scope = param[0]
-                count = int(db.get_kv(pid, "ach", f"w:{prefix}:{scope}") or 0)
-                current = progress(pid, aid)
-                new = min(count, target)
-                if new > current:
-                    _write(session, pid, aid, new)
-                if count >= target:
-                    _finish_once(session, pid, aid)
+        for aid, count, target in pending:
+            current = 0
+            blob = blobs.get(aid)
+            if blob:
+                parsed = PbAchieve()
+                parsed.ParseFromString(blob)
+                current = int(parsed.count)
+            new = min(count, target)
+            if new > current:
+                _write(session, pid, aid, new)
+            if count >= target and not kv.get(f"f:{aid}"):
+                _finish_once(session, pid, aid)
+                kv[f"f:{aid}"] = 1
 
 
 def _finish_scoped_rows(session, ctype, world, counter):
