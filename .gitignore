@@ -1,0 +1,55 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.pyd
+build/
+dist/
+*.spec
+
+# Local editor
+.vscode/
+.idea/
+
+# Virtualenv
+/venv/
+
+# Generated protobuf modules (build with protoc; see README)
+/proto/OverField_pb2.py
+/proto/cfg_pb2.py
+/proto/net_pb2.py
+
+# Game data downloaded from releases, not source
+/resources/assets/
+/resources/data/
+/resources/swirlnoisetexture/
+
+# Live server state
+/player.db
+/player.db-*
+/player.db.*
+*.bak
+*.orig
+/link_pool.json
+/admin.json
+/server_options.json
+
+# Private keys, certs, tunnels, and photos
+/certs/
+/data/tunnel/
+/data/relay/
+/data/photos/
+/data/admin_schedules.json
+*.key
+*.crt
+*.pem
+
+# Logs and captures
+.of-packet-trace/
+*.log
+/tmp/
+/trash/
+
+# Accidental Unity dump (the served files live in resources/)
+/Resources/
+/star.bat

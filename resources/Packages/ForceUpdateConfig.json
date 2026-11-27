@@ -1,0 +1,22 @@
+{
+  "ChannelForceUpdateConfigs": [
+    {
+      "AccountType": 9999,
+      "CpsId": "",
+      "SkipUrl": "",
+      "ForceUpdateTip": "",
+      "ProgramVersion": "2026-10-24-12-00-58",
+      "PackageVersion": "2026-11-23-15-53-19",
+      "ServerVersion": "2026-10-24-12-00-58_2026-11-23-15-53-19"
+    },
+    {
+      "AccountType": 16666,
+      "CpsId": "",
+      "SkipUrl": "",
+      "ForceUpdateTip": "",
+      "ProgramVersion": "2026-10-24-12-00-58",
+      "PackageVersion": "2026-11-23-15-53-19",
+      "ServerVersion": "2026-10-24-12-00-58_2026-11-23-15-53-19"
+    }
+  ]
+}

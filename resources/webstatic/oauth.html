@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Login</title>
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; padding: 40px; }
+    .box { max-width: 400px; margin: 0 auto; }
+    input { width: 100%; padding: 8px; margin: 6px 0; box-sizing: border-box; }
+    button { width: 100%; padding: 10px; margin-top: 4px; cursor: pointer; }
+    button.secondary { background: #f3f3f3; border: 1px solid #ccc; }
+    .msg { margin-top: 12px; color: green; min-height: 1.2em; }
+    .err { color: red; }
+    .row { display:flex; align-items:center; gap:8px; }
+    .small { font-size: 0.9em; color: #666; }
+    .hidden { display: none; }
+    .tabs { display:flex; gap:8px; margin-bottom: 12px; }
+    .tabs button { flex:1; }
+    .tabs button.active { font-weight: bold; border-color: #333; }
+    .code-row { display:flex; gap:8px; align-items:stretch; }
+    .code-row input { flex:1; margin: 6px 0; }
+    .code-row button { width:auto; white-space:nowrap; margin-top:6px; margin-bottom:6px; }
+    .mode-note { font-size: 0.85em; color: #666; margin-bottom: 10px; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2 id="pageTitle">Login</h2>
+    <div id="modeNote" class="mode-note"></div>
+
+    <div id="emailTabs" class="tabs hidden">
+      <button type="button" id="tabLogin" class="active">Log in</button>
+      <button type="button" id="tabRegister">Register</button>
+    </div>
+
+    <div id="loginPanel">
+      <label for="username">Username</label>
+      <input id="username" placeholder="Username" autocomplete="username">
+      <label for="password">Password</label>
+      <input id="password" type="password" placeholder="Password" autocomplete="current-password">
+      <div class="row">
+        <input id="remember" type="checkbox">
+        <label for="remember" class="small">Remember username and password</label>
+      </div>
+      <button id="loginBtn">Log in</button>
+    </div>
+
+    <div id="registerPanel" class="hidden">
+      <label for="regEmail">Email</label>
+      <input id="regEmail" type="email" placeholder="you@example.com" autocomplete="email">
+      <label for="regCode">Verification code</label>
+      <div class="code-row">
+        <input id="regCode" placeholder="Code" autocomplete="one-time-code">
+        <button type="button" id="sendCodeBtn" class="secondary">Send code</button>
+      </div>
+      <label for="regUsername">Username</label>
+      <input id="regUsername" placeholder="Username" autocomplete="username">
+      <label for="regPassword">Password</label>
+      <input id="regPassword" type="password" placeholder="Password (min 4)" autocomplete="new-password">
+      <button id="registerBtn">Create account</button>
+    </div>
+
+    <div id="status" class="msg" aria-live="polite"></div>
+  </div>
+
+  <script>
+    function setLocalStorage(key, val){
+      try {
+        if (val === undefined || val === null) {
+          window.localStorage.removeItem(key);
+        } else {
+          window.localStorage.setItem(key, String(val));
+        }
+      } catch (e) {
+        console.error('setLocalStorage error', e);
+      }
+    }
+    function getLocalStorage(key){
+      try {
+        return window.localStorage.getItem(key);
+      } catch (e) {
+        console.error('getLocalStorage error', e);
+        return null;
+      }
+    }
+
+    function parseQueryParams(url) {
+      try {
+        const u = new URL(url, window.location.href);
+        return Object.fromEntries(u.searchParams.entries());
+      } catch (e) {
+        return {};
+      }
+    }
+
+    function showMessage(text, isError) {
+      const statusEl = document.getElementById('status');
+      statusEl.textContent = text || '';
+      statusEl.classList.toggle('err', !!isError);
+      statusEl.classList.toggle('msg', !isError);
+    }
+
+    function finishLogin(data, username, password, allowRememberPassword) {
+      if (!(data && data.success && data.successUrl)) {
+        showMessage((data && data.msg) || 'Login failed.', true);
+        return;
+      }
+      showMessage('Login successful. Redirecting...', false);
+      try {
+        const params = parseQueryParams(data.successUrl);
+        if (params.authToken) setLocalStorage('localAuthToken', params.authToken);
+        // Never persist passwords when secure login is on.
+        setLocalStorage('localUserPassword', null);
+        if (document.getElementById('remember').checked) {
+          setLocalStorage('localUserName', username || params.username || null);
+          if (allowRememberPassword) {
+            setLocalStorage('localUserPassword', password);
+          }
+        } else {
+          setLocalStorage('localUserName', null);
+        }
+        const successUrl = new URLSearchParams(window.location.search).get('successUrl');
+        const target = new URL(successUrl || data.successUrl, window.location.href);
+        const loginParams = new URL(data.successUrl, window.location.href).searchParams;
+        loginParams.forEach((value, key) => target.searchParams.set(key, value));
+        window.location.href = target.href;
+      } catch (e) {
+        showMessage('Could not process the login callback: ' + e, true);
+      }
+    }
+
+    document.addEventListener('DOMContentLoaded', function(){
+      const usernameEl = document.getElementById('username');
+      const passwordEl = document.getElementById('password');
+      const rememberEl = document.getElementById('remember');
+      const loginBtn = document.getElementById('loginBtn');
+      const emailTabs = document.getElementById('emailTabs');
+      const loginPanel = document.getElementById('loginPanel');
+      const registerPanel = document.getElementById('registerPanel');
+      const tabLogin = document.getElementById('tabLogin');
+      const tabRegister = document.getElementById('tabRegister');
+      const sendCodeBtn = document.getElementById('sendCodeBtn');
+      const registerBtn = document.getElementById('registerBtn');
+      const modeNote = document.getElementById('modeNote');
+
+      let emailLogin = false;
+      let resendCooldown = 60;
+      let cooldownLeft = 0;
+      let cooldownTimer = null;
+
+      let allowRememberPassword = false;
+      let minPasswordLength = 8;
+      rememberEl.checked = true;
+      const savedUser = getLocalStorage('localUserName');
+      const savedPass = getLocalStorage('localUserPassword');
+      if (savedUser) usernameEl.value = savedUser;
+
+      function setTab(which) {
+        const reg = which === 'register';
+        tabLogin.classList.toggle('active', !reg);
+        tabRegister.classList.toggle('active', reg);
+        loginPanel.classList.toggle('hidden', reg);
+        registerPanel.classList.toggle('hidden', !reg);
+        document.getElementById('pageTitle').textContent = reg ? 'Register' : 'Login';
+        showMessage('', false);
+      }
+
+      tabLogin.addEventListener('click', function(){ setTab('login'); });
+      tabRegister.addEventListener('click', function(){ setTab('register'); });
+
+      function tickCooldown() {
+        if (cooldownLeft <= 0) {
+          sendCodeBtn.disabled = false;
+          sendCodeBtn.textContent = 'Send code';
+          if (cooldownTimer) { clearInterval(cooldownTimer); cooldownTimer = null; }
+          return;
+        }
+        sendCodeBtn.disabled = true;
+        sendCodeBtn.textContent = 'Resend (' + cooldownLeft + 's)';
+        cooldownLeft -= 1;
+      }
+
+      function startCooldown(sec) {
+        cooldownLeft = Math.max(1, sec | 0);
+        if (cooldownTimer) clearInterval(cooldownTimer);
+        tickCooldown();
+        cooldownTimer = setInterval(tickCooldown, 1000);
+      }
+
+      fetch(new URL('/api/auth/mode', window.location.origin).href)
+        .then(function(r){ return r.json(); })
+        .then(function(mode){
+          emailLogin = !!(mode && mode.email_login);
+          resendCooldown = (mode && mode.resend_cooldown_sec) || 60;
+          minPasswordLength = (mode && mode.min_password_length) || 8;
+          allowRememberPassword = !!(mode && mode.allow_remember_password);
+          if (allowRememberPassword && savedPass) passwordEl.value = savedPass;
+          else setLocalStorage('localUserPassword', null);
+          document.querySelector('label[for="remember"]').textContent = allowRememberPassword
+            ? 'Remember username and password'
+            : 'Remember username';
+          var sslNote = (mode && mode.ssl) ? ' TLS/HTTPS is on.' : '';
+          if (emailLogin) {
+            emailTabs.classList.remove('hidden');
+            modeNote.textContent = 'Email registration is enabled. New players must verify an email.' + sslNote;
+          } else {
+            emailTabs.classList.add('hidden');
+            registerPanel.classList.add('hidden');
+            loginPanel.classList.remove('hidden');
+            modeNote.textContent = 'Testing login: first use of a username creates the account.' + sslNote;
+          }
+          document.getElementById('regPassword').placeholder = 'Password (min ' + minPasswordLength + ')';
+        })
+        .catch(function(){
+          modeNote.textContent = 'Testing login (auth mode unavailable).';
+        });
+
+      loginBtn.addEventListener('click', function(){
+        const username = (usernameEl.value || '').trim();
+        const password = (passwordEl.value || '').trim();
+        if (!username) {
+          showMessage('Please enter your username.', true);
+          usernameEl.focus();
+          return;
+        }
+        if (!password) {
+          showMessage('Please enter your password.', true);
+          passwordEl.focus();
+          return;
+        }
+        showMessage('Logging in...', false);
+        loginBtn.disabled = true;
+        fetch(new URL('/api/login', window.location.origin).href, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password })
+        }).then(async function(res){
+          loginBtn.disabled = false;
+          let data;
+          try { data = await res.json(); }
+          catch (e) {
+            showMessage('The server returned an invalid response.', true);
+            return;
+          }
+          if (data && data.success) finishLogin(data, username, password, allowRememberPassword);
+          else showMessage((data && data.msg) || 'Login failed.', true);
+        }).catch(function(err){
+          loginBtn.disabled = false;
+          showMessage('Network error: ' + (err && err.message ? err.message : err), true);
+        });
+      });
+
+      sendCodeBtn.addEventListener('click', function(){
+        const email = (document.getElementById('regEmail').value || '').trim();
+        if (!email) {
+          showMessage('Please enter your email.', true);
+          return;
+        }
+        showMessage('Sending code...', false);
+        sendCodeBtn.disabled = true;
+        fetch(new URL('/api/auth/send_code', window.location.origin).href, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email })
+        }).then(async function(res){
+          let data;
+          try { data = await res.json(); }
+          catch (e) {
+            sendCodeBtn.disabled = false;
+            showMessage('The server returned an invalid response.', true);
+            return;
+          }
+          if (data && data.success) {
+            showMessage(data.msg || 'Code sent. Check your email.', false);
+            startCooldown(resendCooldown);
+          } else {
+            sendCodeBtn.disabled = false;
+            sendCodeBtn.textContent = 'Send code';
+            showMessage((data && data.msg) || 'Could not send code.', true);
+          }
+        }).catch(function(err){
+          sendCodeBtn.disabled = false;
+          showMessage('Network error: ' + (err && err.message ? err.message : err), true);
+        });
+      });
+
+      registerBtn.addEventListener('click', function(){
+        const email = (document.getElementById('regEmail').value || '').trim();
+        const code = (document.getElementById('regCode').value || '').trim();
+        const username = (document.getElementById('regUsername').value || '').trim();
+        const password = (document.getElementById('regPassword').value || '').trim();
+        if (!email) { showMessage('Please enter your email.', true); return; }
+        if (!code) { showMessage('Please enter the verification code.', true); return; }
+        if (!username) { showMessage('Please enter a username.', true); return; }
+        if (!password || password.length < minPasswordLength) {
+          showMessage('Password must be at least ' + minPasswordLength + ' characters.', true);
+          return;
+        }
+        showMessage('Creating account...', false);
+        registerBtn.disabled = true;
+        fetch(new URL('/api/register', window.location.origin).href, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, code, username, password })
+        }).then(async function(res){
+          registerBtn.disabled = false;
+          let data;
+          try { data = await res.json(); }
+          catch (e) {
+            showMessage('The server returned an invalid response.', true);
+            return;
+          }
+          if (data && data.success) {
+            rememberEl.checked = true;
+            finishLogin(data, username, password, allowRememberPassword);
+          } else {
+            showMessage((data && data.msg) || 'Registration failed.', true);
+          }
+        }).catch(function(err){
+          registerBtn.disabled = false;
+          showMessage('Network error: ' + (err && err.message ? err.message : err), true);
+        });
+      });
+    });
+  </script>
+</body>
+</html>
