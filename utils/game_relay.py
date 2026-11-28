@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import select
 import socket
 import ssl
 import subprocess
@@ -66,18 +67,47 @@ def fingerprint(cert_path: Path) -> str:
     return hashlib.sha256(der).hexdigest()
 
 
-def _pipe(src: socket.socket, dst: socket.socket, state: dict) -> None:
-    """Copy one direction and only half-close when it ends.
+def _tls_call(tls: ssl.SSLSocket, ssl_lock: threading.Lock, send: bytes | None):
+    """One SSL read or write. The lock is released while the socket is waited on.
 
-    Closing both sockets on the first EOF dropped login replies that were
-    still queued, and the client opened a new game connection.
+    A read and a write must not run on the same SSL object together. Doing that
+    on the external relay repeated game packets until the client disconnected.
+    Local play never opens this TLS socket, which is why it did not loop.
     """
+    while True:
+        try:
+            with ssl_lock:
+                if send is None:
+                    return tls.recv(65536)
+                return tls.send(send)
+        except ssl.SSLWantReadError:
+            select.select([tls], [], [], 1.0)
+        except ssl.SSLWantWriteError:
+            select.select([], [tls], [], 1.0)
+
+
+def _tls_sendall(tls: ssl.SSLSocket, chunk: bytes, ssl_lock: threading.Lock) -> None:
+    view = memoryview(chunk)
+    while len(view):
+        sent = _tls_call(tls, ssl_lock, bytes(view))
+        if not sent:
+            raise ConnectionError("tls send closed")
+        view = view[sent:]
+
+
+def _pipe(src: socket.socket, dst: socket.socket, state: dict, src_is_tls: bool) -> None:
+    """Copy one direction and only half-close when it ends."""
+    tls: ssl.SSLSocket = state["tls"]
+    ssl_lock: threading.Lock = state["ssl_lock"]
     try:
         while True:
-            chunk = src.recv(65536)
+            chunk = _tls_call(tls, ssl_lock, None) if src_is_tls else src.recv(65536)
             if not chunk:
                 break
-            dst.sendall(chunk)
+            if src_is_tls:
+                dst.sendall(chunk)
+            else:
+                _tls_sendall(tls, chunk, ssl_lock)
     except OSError:
         pass
     finally:
@@ -124,9 +154,17 @@ def _handle(tls: ssl.SSLSocket, http_addr: tuple[str, int], game_addr: tuple[str
         logger.warning("relay cannot reach %s:%s", target[0], target[1])
         tls.close()
         return
-    state = {"lock": threading.Lock(), "done": 0, "socks": (tls, remote)}
-    threading.Thread(target=_pipe, args=(tls, remote, state), daemon=True).start()
-    threading.Thread(target=_pipe, args=(remote, tls, state), daemon=True).start()
+    remote.settimeout(None)
+    tls.setblocking(False)
+    state = {
+        "lock": threading.Lock(),
+        "done": 0,
+        "socks": (tls, remote),
+        "tls": tls,
+        "ssl_lock": threading.Lock(),
+    }
+    threading.Thread(target=_pipe, args=(tls, remote, state, True), daemon=True).start()
+    threading.Thread(target=_pipe, args=(remote, tls, state, False), daemon=True).start()
 
 
 def start() -> None:
