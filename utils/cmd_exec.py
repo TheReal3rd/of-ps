@@ -362,12 +362,24 @@ def _give_all_worker(session, qty: int) -> None:
             )
             # Let the client digest PackNotice / bag updates before the next tag.
             time.sleep(_GIVE_ALL_SECTION_PAUSE_S)
-        logger.info("give all complete: player %s got %s items", player_id, total)
+        stickers = emotes = 0
+        if getattr(session, "running", True):
+            from utils import action_unlock
+
+            stickers, emotes = action_unlock.grant_all(session)
+        logger.info(
+            "give all complete: player %s got %s items, %s stickers, %s emotes",
+            player_id,
+            total,
+            stickers,
+            emotes,
+        )
         try:
             from utils import chat_cmd
 
             chat_cmd.notify_player(
-                session, f"Give-all finished: {total} items across {len(tags)} sections."
+                session,
+                f"Give-all finished: {total} items, {stickers} stickers, {emotes} emotes.",
             )
         except Exception:
             pass
@@ -401,6 +413,7 @@ def _start_give_all(session, qty: int) -> str:
     return (
         f"Give-all started for player {player_id}: {sections} bag sections, "
         f"~{_GIVE_ALL_SECTION_PAUSE_S:.1f}s pause between sections. "
+        "Stickers and emotes unlock when it finishes. "
         "Stay online; you will get a chat notice when it finishes."
     )
 

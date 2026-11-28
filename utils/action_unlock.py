@@ -368,6 +368,32 @@ def send_notice(
     session.send(MsgId.AchieveActionUnLockNotice, notice, 0)
 
 
+def grant_all(session) -> tuple[int, int]:
+    """Unlock every chat sticker and every emote. Returns (stickers, emotes)."""
+    from proto.net_pb2 import ChatUnLockExpressionNotice, EBagItemTag
+
+    if session is None:
+        return 0, 0
+    sticker_ids = sorted(
+        {
+            int(row["i_d"])
+            for row in res.get("Item", {}).get("item", {}).get("datas") or ()
+            if isinstance(row, dict)
+            and row.get("i_d")
+            and row.get("new_bag_item_tag") == int(EBagItemTag.EBagItemTag_Expression)
+        }
+    )
+    emote_ids = sorted(_build_index()["all_actions"])
+    add_permanent(session.player_id, emote_ids)
+    send_notice(session, full=True)
+    for start in range(0, len(sticker_ids), 100):
+        notice = ChatUnLockExpressionNotice()
+        notice.status = StatusCode.StatusCode_OK
+        notice.expression_id.extend(sticker_ids[start : start + 100])
+        session.send(MsgId.ChatUnLockExpressionNotice, notice, 0)
+    return len(sticker_ids), len(emote_ids)
+
+
 def send_login_unlocks(session) -> None:
     """Full action/emote unlock snapshot after bag PackNotice."""
     if session is None:
