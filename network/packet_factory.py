@@ -23,6 +23,14 @@ id_to_name = {
 }
 
 
+# Commands a peer may send before VerifyLoginToken has authenticated it:
+# login itself (1001), keepalive ping (1007), and the client-log channel
+# (2201/2203) which shares the game port but never logs in. Mirrors
+# game_session._UNAUTH_CMDS. The gate is enforced here, in packet order, so it
+# no longer races the now-async login handler (see _handle_packet).
+_UNAUTH_CMDS = frozenset((1001, 1007, 2201, 2203))
+
+
 class PacketFactory:
     _handlers: Dict[int, PacketHandler] = {}
     _executor: ThreadPoolExecutor = None
@@ -143,6 +151,16 @@ class PacketFactory:
 
     @classmethod
     def _handle_packet(cls, handler, session, data: bytes, packet_id: int, msg_id: int):
+        # Authorization gate, evaluated in packet order. Lane packets for one
+        # connection run sequentially, so by the time a privileged packet is
+        # handled the preceding VerifyLoginToken(1001) has already set
+        # session.verified (or failed, leaving it False). Doing this here
+        # instead of in the recv thread removes the race that was tearing down
+        # freshly-logged-in game connections and triggering the reconnect/
+        # resend "packet storm".
+        if not getattr(session, "verified", False) and msg_id not in _UNAUTH_CMDS:
+            session.close()
+            return
         started = time.perf_counter()
         ok = True
         error = ""

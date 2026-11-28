@@ -94,10 +94,11 @@ class Handler(PacketHandler):
                         session_list.remove(other)
                     except ValueError:
                         pass
-                try:
-                    other.running = False
-                except Exception:
-                    pass
+                # NOTE: do NOT set other.running = False here. send() and the
+                # old close() both short-circuit on `not running`, so clearing
+                # it first dropped the PlayerOfflineRsp on the floor and (with
+                # the old close guard) skipped the socket teardown too. Let the
+                # send below queue the kick reason, then close() tears down.
 
         for other in victims:
             try:

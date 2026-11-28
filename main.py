@@ -87,6 +87,13 @@ def main(argv=None):
     args = _parse_args(argv)
     use_panel = _want_panel(args)
 
+    # Create server_options.json / admin.json with defaults before anything
+    # reads them, so a fresh checkout boots without missing-config errors.
+    from utils import server_options, admin as admin_cfg
+
+    server_options.ensure_file()
+    admin_cfg.ensure_file()
+
     from utils import debug_log
 
     debug_log.install()

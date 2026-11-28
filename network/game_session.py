@@ -243,10 +243,13 @@ class GameSession:
             msg_id = head.msg_id
             if msg_id not in Config.DEBUG_PACKET_PASS:
                 logger.debug(f"Received message: {id_to_name.get(msg_id)}")
-            # 阻止未授权访问
-            if not self.verified and msg_id not in _UNAUTH_CMDS:
-                self.close()
-                return
+            # 阻止未授权访问：授权校验已下沉到 PacketFactory 的 per-connection
+            # lane 中按收包顺序执行。此前在收包线程里立即判断 self.verified 会
+            # 与异步执行的 VerifyLoginToken(1001) handler 竞争——当 1001 与其后
+            # 的报文被同一次 recv 读入（TLS relay 会把客户端的首批写入合并成一个
+            # 记录）时，verified 尚未被置位，导致连接被错误关闭、客户端重连并反复
+            # 重发整套登录同步包（“封包风暴”）。改在 lane 中判断即可保证 1001 先于
+            # 后续报文完成授权。
 
             pend = hend + head.body_len
             if pend > len(self._recv_buf):
@@ -398,8 +401,12 @@ class GameSession:
                     break
 
     def close(self):
-        if not self.running:
-            return
+        # Idempotent teardown. Must NOT early-return on `not self.running`:
+        # the duplicate-login kick in VerifyLoginToken flips `running` to False
+        # before calling close(), and the old guard then skipped shutdown/close
+        # entirely — leaving a half-open "ghost" socket the client only noticed
+        # after a long TCP delay, so it kept reconnecting and replaying login.
+        # shutdown()/close() are already guarded, so repeated calls are safe.
         self.running = False
         self._send_event.set()
         try:

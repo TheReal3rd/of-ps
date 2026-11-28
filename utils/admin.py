@@ -91,6 +91,25 @@ def config_path() -> Path:
     return Path(override) if override else _DEFAULT_PATH
 
 
+def ensure_file() -> bool:
+    """Write admin.json with defaults when it is missing.
+
+    Returns True if the file was created. Existing files are left untouched.
+    """
+    path = config_path()
+    if path.is_file():
+        return False
+    try:
+        save_config(
+            {"enabled": True, "command_prefix": "/", "admins": [], "mods": []}
+        )
+        logger.info("Created default admin config at %s", path)
+        return True
+    except OSError as exc:
+        logger.warning("Could not create admin config %s: %s", path, exc)
+        return False
+
+
 def load_config() -> dict[str, Any]:
     path = config_path()
     if not path.is_file():
