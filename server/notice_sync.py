@@ -283,6 +283,12 @@ def notice_sync_loop():
                 }
                 scene_action.clear()
             for session in active_sessions:
+                # Client-log sockets and half-open game sockets share this
+                # port and still have the default scene (9999) and no player.
+                # A scene tick on those sockets is what the trace shows as
+                # pid=0 scene=9999 just before the client drops the tutorial.
+                if not getattr(session, "logged_in", False):
+                    continue
                 try:
                     if time_sync:
                         rsp = ServerSceneSyncDataNotice()
@@ -380,7 +386,8 @@ def notice_sync_loop():
                         tmp.data.add().CopyFrom(record)
                     for session in active_sessions:
                         if (
-                            session.scene_id == scene_id
+                            getattr(session, "logged_in", False)
+                            and session.scene_id == scene_id
                             and session.channel_id == channel_id
                         ):
                             session.send(MsgId.PlayerSceneSyncDataNotice, rsp, 0)

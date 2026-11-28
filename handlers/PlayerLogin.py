@@ -31,10 +31,12 @@ class Handler(PacketHandler):
             rsp.status = StatusCode.StatusCode_ACCOUNT_UNAUTH
             session.send(MsgId.PlayerLoginRsp, rsp, packet_id)
             return
-        if req.is_reconnect == True:
-            rsp.status = StatusCode.StatusCode_FAIL
-            session.send(MsgId.PlayerLoginRsp, rsp, packet_id)
-            return
+        # A dropped client resumes with is_reconnect set and the last seq it
+        # accepted. Failing that packet makes it open a second connection and
+        # then ignore the tutorial scene load. Continue the sequence instead.
+        session._resume_seq = bool(req.is_reconnect)
+        if req.is_reconnect and int(req.server_seq_id or 0) > 0:
+            session._seq_id = int(req.server_seq_id) + 1
 
         infos = db.get_players_info(
             player_id,

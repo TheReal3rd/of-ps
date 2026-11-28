@@ -16,7 +16,10 @@ logger = logging.getLogger(__name__)
 # 预编译常量
 _HEADER_STRUCT = struct.Struct(">H")
 _UNAUTH_CMDS = frozenset((1001, 1007, 2201, 2203))
-_NOSEQ_CMDS = frozenset((1002, 1004, 1006, 1008))
+# Login handshake replies are unsequenced. Ping replies (1008) must keep a
+# real seq: the client heartbeat ignores seq 0, waits about ten seconds, then
+# drops the socket and reports "Server reconnection failed".
+_NOSEQ_CMDS = frozenset((1002, 1004, 1006))
 _COMPRESS_THRESHOLD = Config.COMPRESS_THRESHOLD
 
 id_to_name = {
@@ -49,6 +52,7 @@ class GameSession:
         "_send_event",
         "_send_thread",
         "_seq_id",
+        "_resume_seq",
         # 预分配的临时 buffer
         "_write_head_buf",
         # 玩家状态
@@ -106,6 +110,7 @@ class GameSession:
         self._write_head_buf = bytearray(128)
 
         self._seq_id = 1
+        self._resume_seq = False
 
         self.player_id = 0
         self.player_name = ""
@@ -360,7 +365,12 @@ class GameSession:
                 head_proto.flag = flag
                 head_proto.body_len = body_len
 
-                if task.msg_id in _NOSEQ_CMDS:
+                # A resumed login has to continue the seq the client already
+                # accepted. A zero seq on that PlayerLoginRsp is rejected.
+                resume = task.msg_id == MsgId.PlayerLoginRsp and getattr(
+                    self, "_resume_seq", False
+                )
+                if task.msg_id in _NOSEQ_CMDS and not resume:
                     head_proto.seq_id = 0
                 else:
                     head_proto.seq_id = self._seq_id

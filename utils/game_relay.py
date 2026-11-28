@@ -66,25 +66,34 @@ def fingerprint(cert_path: Path) -> str:
     return hashlib.sha256(der).hexdigest()
 
 
-def _pipe(left: socket.socket, right: socket.socket) -> None:
+def _pipe(src: socket.socket, dst: socket.socket, state: dict) -> None:
+    """Copy one direction and only half-close when it ends.
+
+    Closing both sockets on the first EOF dropped login replies that were
+    still queued, and the client opened a new game connection.
+    """
     try:
         while True:
-            chunk = left.recv(65536)
+            chunk = src.recv(65536)
             if not chunk:
                 break
-            right.sendall(chunk)
+            dst.sendall(chunk)
     except OSError:
         pass
     finally:
-        for sock in (left, right):
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            try:
-                sock.close()
-            except OSError:
-                pass
+        try:
+            dst.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        with state["lock"]:
+            state["done"] += 1
+            last = state["done"] >= 2
+        if last:
+            for sock in state["socks"]:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
 
 
 def _handle(tls: ssl.SSLSocket, http_addr: tuple[str, int], game_addr: tuple[str, int]) -> None:
@@ -115,8 +124,9 @@ def _handle(tls: ssl.SSLSocket, http_addr: tuple[str, int], game_addr: tuple[str
         logger.warning("relay cannot reach %s:%s", target[0], target[1])
         tls.close()
         return
-    threading.Thread(target=_pipe, args=(tls, remote), daemon=True).start()
-    threading.Thread(target=_pipe, args=(remote, tls), daemon=True).start()
+    state = {"lock": threading.Lock(), "done": 0, "socks": (tls, remote)}
+    threading.Thread(target=_pipe, args=(tls, remote, state), daemon=True).start()
+    threading.Thread(target=_pipe, args=(remote, tls, state), daemon=True).start()
 
 
 def start() -> None:

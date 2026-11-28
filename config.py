@@ -5,7 +5,7 @@ from proto.net_pb2 import EArchaeologyType, EBagItemTag, LifeType, QuestStatus
 
 class Config:
     # HTTP Server (OF_GATE_IP / OF_HTTP_PORT / OF_GAME_PORT override for LAN hosting)
-    HTTP_HOST = "0.0.0.0"
+    HTTP_HOST = os.environ.get("OF_HTTP_BIND", "0.0.0.0")
     HTTP_PORT = int(os.environ.get("OF_HTTP_PORT", "21000"))
     # Admin web panel. Not the game HTTP port and not the game TCP port.
     ADMIN_PANEL_HOST = os.environ.get("OF_ADMIN_HOST", "0.0.0.0")
@@ -25,7 +25,7 @@ class Config:
     GAME_SERVER_GADGET_PORT = int(os.environ.get("OF_GAME_PORT", "11033"))
 
     # Game Server
-    GAME_SERVER_IP = "0.0.0.0"  # listen
+    GAME_SERVER_IP = os.environ.get("OF_GAME_BIND", "0.0.0.0")  # listen
     GAME_SERVER_PORT = int(os.environ.get("OF_GAME_PORT", "11033"))
 
     # More session/packet workers so one heavy login cannot starve everyone.
@@ -76,7 +76,7 @@ class Config:
     LINK_POOL_CACHE = "./link_pool.json"
 
     # database
-    DB_PATH = "./player.db"
+    DB_PATH = os.environ.get("OF_DB_PATH", "./player.db")
     IN_MEMORY = True  # False=落盘；True=内存库+定期/退出快照
     # Autosave: flush after this many mutating writes, or this many seconds
     # with any pending dirty writes (whichever comes first).

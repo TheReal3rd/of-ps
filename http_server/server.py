@@ -655,8 +655,14 @@ async def sync_endpoint():
 
 
 @app.post("/dispatch/get_login_url_list")
-async def dispatch_get_login_url_list():
-    local = login_security.public_base_url()
+async def dispatch_get_login_url_list(request: Request):
+    # Same host the hop already used. A gadget IP here sends the client off
+    # loopback; numeric addresses are not redirected, so it then uses the
+    # baked-in official login server and never enters the private tutorial.
+    host = login_security.client_reachable_host(
+        request.headers.get("host", ""), _peer_host(request)
+    )
+    local = f"{login_security.public_scheme()}://{host}:{Config.HTTP_PORT}"
     return JSONResponse(
         {
             "status": True,
