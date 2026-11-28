@@ -6,6 +6,9 @@ __pycache__/
 build/
 dist/
 *.spec
+/star.bat
+/tmp
+/trash
 
 # Local editor
 .vscode/
@@ -13,6 +16,7 @@ dist/
 
 # Virtualenv
 /venv/
+/.venv/
 
 # Generated protobuf modules (build with protoc; see README)
 /proto/OverField_pb2.py
@@ -23,6 +27,7 @@ dist/
 /resources/assets/
 /resources/data/
 /resources/swirlnoisetexture/
+/Resources/
 
 # Live server state
 /player.db
@@ -34,22 +39,16 @@ dist/
 /admin.json
 /server_options.json
 
-# Private keys, certs, tunnels, and photos
+# Private keys, certs, tunnels, relay, and photos
 /certs/
 /data/tunnel/
 /data/relay/
 /data/photos/
-/data/admin_schedules.json
+/data/admin_schedules*
+*.pem
 *.key
 *.crt
-*.pem
 
-# Logs and captures
-.of-packet-trace/
+# Logs and packet traces
 *.log
-/tmp/
-/trash/
-
-# Accidental Unity dump (the served files live in resources/)
-/Resources/
-/star.bat
+.of-packet-trace/

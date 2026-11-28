@@ -254,17 +254,6 @@ def _deep_defaults(data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def ensure_file() -> bool:
-    """Write the default server_options.json when the file is missing."""
-    path = config_path()
-    with _file_lock:
-        if path.is_file():
-            return False
-        save({})
-    logger.info("Created server options at %s", path)
-    return True
-
-
 def load() -> dict[str, Any]:
     path = config_path()
     if not path.is_file():

@@ -141,67 +141,22 @@ def _http_bytes(status: int, kind: str, body: bytes, head_only: bool) -> bytes:
     return head + body
 
 
-class _Reader:
-    def __init__(self, sock: socket.socket, buf: bytes = b"") -> None:
-        self.sock = sock
-        self.buf = bytearray(buf)
-
-    def _fill(self) -> bool:
-        chunk = self.sock.recv(65536)
+def _read_exact(sock: socket.socket, need: int, first: bytes = b"") -> bytes:
+    buf = bytearray(first)
+    while len(buf) < need:
+        chunk = sock.recv(min(65536, need - len(buf)))
         if not chunk:
-            return False
-        self.buf += chunk
-        return True
-
-    def line(self) -> bytes:
-        while b"\r\n" not in self.buf:
-            if len(self.buf) > 65536 or not self._fill():
-                raise OSError("truncated chunked body")
-        idx = self.buf.index(b"\r\n")
-        out = bytes(self.buf[:idx])
-        del self.buf[: idx + 2]
-        return out
-
-    def exact(self, need: int) -> bytes:
-        while len(self.buf) < need:
-            if not self._fill():
-                raise OSError("truncated body")
-        out = bytes(self.buf[:need])
-        del self.buf[:need]
-        return out
-
-    def rest(self) -> bytes:
-        while self._fill():
-            pass
-        out = bytes(self.buf)
-        self.buf.clear()
-        return out
+            break
+        buf += chunk
+    return bytes(buf)
 
 
-def _read_chunked(reader: _Reader) -> bytes:
-    body = bytearray()
-    while True:
-        size = int(reader.line().split(b";", 1)[0].strip() or b"0", 16)
-        if size == 0:
-            while reader.line():
-                pass
-            return bytes(body)
-        body += reader.exact(size)
-        reader.line()
-
-
-def _read_http_message(
-    sock: socket.socket, response_to: str | None = None
-) -> tuple[str, dict[str, str], bytes, bytes] | None:
-    """Read one request, or one response when ``response_to`` holds the request method.
-
-    Responses are re-framed with Content-Length so the game connection stays usable.
-    """
+def _read_http_message(sock: socket.socket) -> tuple[str, dict[str, str], bytes, bytes] | None:
     buf = b""
     while b"\r\n\r\n" not in buf:
         chunk = sock.recv(8192)
         if not chunk:
-            return None
+            return None if not buf else None
         buf += chunk
         if len(buf) > 1024 * 1024:
             return None
@@ -213,40 +168,13 @@ def _read_http_message(
         if ":" in line:
             key, value = line.split(":", 1)
             headers[key.strip().lower()] = value.strip()
-
-    reader = _Reader(sock, rest)
-    chunked = "chunked" in headers.get("transfer-encoding", "").lower()
-    length_text = headers.get("content-length")
-    no_body = False
-    if response_to is not None:
-        parts = lines[0].split(" ")
-        code = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
-        no_body = response_to == "HEAD" or code in (204, 304) or 100 <= code < 200
-
-    if no_body:
-        body = b""
-    elif chunked:
-        body = _read_chunked(reader)
-    elif length_text is not None:
-        body = reader.exact(int(length_text or "0"))
-    elif response_to is not None:
-        body = reader.rest()
+    length = int(headers.get("content-length") or "0")
+    if length:
+        body = _read_exact(sock, length, rest)[:length]
     else:
         body = b""
-
-    if not (chunked or (response_to is not None and length_text is None and not no_body)):
-        return lines[0], headers, body, head + b"\r\n\r\n" + body
-
-    kept = [
-        line
-        for line in lines[1:]
-        if line.split(":", 1)[0].strip().lower() not in ("transfer-encoding", "content-length")
-    ]
-    kept.append(f"Content-Length: {len(body)}")
-    headers.pop("transfer-encoding", None)
-    headers["content-length"] = str(len(body))
-    new_head = "\r\n".join([lines[0], *kept]).encode("iso-8859-1", errors="replace")
-    return lines[0], headers, body, new_head + b"\r\n\r\n" + body
+    raw = head + b"\r\n\r\n" + body
+    return lines[0], headers, body, raw
 
 
 def _http_client(client: socket.socket, host: str, relay_port: int) -> None:
@@ -270,7 +198,7 @@ def _http_client(client: socket.socket, host: str, relay_port: int) -> None:
                 tls = _dial(host, relay_port, b"H")
                 try:
                     tls.sendall(raw)
-                    remote = _read_http_message(tls, response_to=method)
+                    remote = _read_http_message(tls)
                 finally:
                     tls.close()
                 if remote is None:

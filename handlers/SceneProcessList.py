@@ -13,10 +13,9 @@ class Handler(PacketHandler):
         rsp = SceneProcessListRsp()
         rsp.status = StatusCode.StatusCode_OK
         # 此接口返回完成的探索点数，成就类型113才使用万分比。
-        progress = db.get_kv_ns(session.player_id, "ach")
         for scene in res["Scene"]["scene_progress"]["datas"]:
             scene_id = scene["i_d"]
-            count = int(progress.get(f"exp:{scene_id}") or 0)
+            count = int(db.get_kv(session.player_id, "ach", f"exp:{scene_id}", 0) or 0)
             if not count:
                 continue
             entry = rsp.scene_process_list.add()

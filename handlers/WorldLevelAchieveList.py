@@ -11,19 +11,16 @@ class Handler(PacketHandler):
         rsp = WorldLevelAchieveListRsp()
         rsp.status = StatusCode.StatusCode_OK
 
-        ids = [
-            i.get("achieve_i_d")
-            for dat in res["Level"]["world_level"]["datas"]
-            for i in dat.get("world_level_info") or ()
-            if i.get("achieve_i_d") is not None
-        ]
-        blobs = db.get_achieves(session.player_id, ids)
-        for a_id in ids:
-            tmp = rsp.achieves.add()
-            achieve_b = blobs.get(a_id)
-            if achieve_b:
-                tmp.ParseFromString(achieve_b)  # 真实进度(achieve_id/count)
-            else:
-                tmp.achieve_id = a_id  # 无记录, count 默认 0
+        for dat in res["Level"]["world_level"]["datas"]:
+            if dat.get("world_level_info") is not None:
+                for i in dat.get("world_level_info"):
+                    a_id = i.get("achieve_i_d")
+                    if a_id is not None:
+                        tmp = rsp.achieves.add()
+                        achieve_b = db.get_achieve(session.player_id, a_id)
+                        if achieve_b:
+                            tmp.ParseFromString(achieve_b)  # 真实进度(achieve_id/count)
+                        else:
+                            tmp.achieve_id = a_id  # 无记录, count 默认 0
 
         session.send(MsgId.WorldLevelAchieveListRsp, rsp, packet_id)  # 1523,1524

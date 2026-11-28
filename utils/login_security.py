@@ -92,23 +92,25 @@ def _usable_client_host(value: str) -> str:
 def client_reachable_host(request_host: str = "") -> str:
     """Host embedded in dispatch and update URLs.
 
-    A request that arrived as 127.0.0.1 is the local redirect landing, so the
-    game TCP address must stay 127.0.0.1 too. Otherwise the account login
-    succeeds and the game then dials a public IP whose game port is closed.
+    A tunnel client always dials its own hop. Otherwise a loopback default
+    would tell a remote player to download updates from their own PC, and the
+    game then falls back to the official CDN.
     """
     from config import Config
 
-    raw = str(request_host or "").strip().split("%")[0]
-    host_only = raw[1:].split("]")[0] if raw.startswith("[") else raw.split(":")[0]
-    host_only = host_only.strip()
-    if host_only in ("127.0.0.1", "localhost", "::1"):
-        return "127.0.0.1"
-    hinted = _usable_client_host(request_host)
-    if hinted:
-        return hinted
+    try:
+        from utils import game_tunnel
+
+        if game_tunnel.enabled():
+            return "127.0.0.1"
+    except Exception:
+        pass
     ip = str(getattr(Config, "GAME_SERVER_GADGET_IP", "") or "").strip()
     if ip and ip not in ("127.0.0.1", "localhost", "0.0.0.0", "::1"):
         return ip
+    hinted = _usable_client_host(request_host)
+    if hinted:
+        return hinted
     return _outbound_ip() or "127.0.0.1"
 
 

@@ -87,13 +87,11 @@ def main(argv=None):
     args = _parse_args(argv)
     use_panel = _want_panel(args)
 
-    from utils import admin as admin_cfg
-    from utils import game_relay, server_options
+    from utils import game_relay, game_tunnel
 
-    server_options.ensure_file()
-    admin_cfg.ensure_file()
-
-    # Players reach this process through the local redirect landing.
+    game_tunnel.apply_runtime()
+    if game_tunnel.enabled():
+        game_tunnel.start_enroll_listener()
     game_relay.start()
 
     logger.info("OverFieldPS Start")

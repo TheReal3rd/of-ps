@@ -41,11 +41,7 @@ _enroll_lock = threading.Lock()
 
 
 def settings() -> dict[str, Any]:
-    cfg = dict(server_options.game_tunnel())
-    # The launcher sets OF_GAME_TUNNEL=0 for local play without touching the saved flag.
-    if os.environ.get("OF_GAME_TUNNEL", "").strip() == "0":
-        cfg["enabled"] = False
-    return cfg
+    return server_options.game_tunnel()
 
 
 def enabled() -> bool:
