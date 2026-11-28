@@ -52,7 +52,6 @@ class GameSession:
         "_send_event",
         "_send_thread",
         "_seq_id",
-        "_resume_seq",
         # 预分配的临时 buffer
         "_write_head_buf",
         # 玩家状态
@@ -110,7 +109,6 @@ class GameSession:
         self._write_head_buf = bytearray(128)
 
         self._seq_id = 1
-        self._resume_seq = False
 
         self.player_id = 0
         self.player_name = ""
@@ -365,12 +363,7 @@ class GameSession:
                 head_proto.flag = flag
                 head_proto.body_len = body_len
 
-                # A resumed login has to continue the seq the client already
-                # accepted. A zero seq on that PlayerLoginRsp is rejected.
-                resume = task.msg_id == MsgId.PlayerLoginRsp and getattr(
-                    self, "_resume_seq", False
-                )
-                if task.msg_id in _NOSEQ_CMDS and not resume:
+                if task.msg_id in _NOSEQ_CMDS:
                     head_proto.seq_id = 0
                 else:
                     head_proto.seq_id = self._seq_id
