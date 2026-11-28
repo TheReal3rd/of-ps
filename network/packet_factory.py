@@ -35,10 +35,11 @@ class PacketFactory:
     _handlers: Dict[int, PacketHandler] = {}
     _executor: ThreadPoolExecutor = None
 
-    # One lane per connection so a login burst is answered in the order the
-    # client sent it. Parallel handlers on the same socket reordered replies
-    # and the client resent the whole sync set until its login timer fired.
-    # Different sessions still run in parallel on the shared pool.
+    # Upstream runs the login handshake on the recv thread, in order.
+    # Everything after that stays on one lane per connection so replies cannot
+    # pass each other. Parallel completion on one socket is what made the
+    # client resend the same requests.
+    _SYNC_CMDS = frozenset((1001, 1003, 1005))
     _lane_lock = threading.Lock()
     _lanes: "dict[int, deque]" = {}
     _lane_running: "set[int]" = set()
@@ -73,8 +74,11 @@ class PacketFactory:
         packet_trace.trace("recv", msg_id, session, packet_id, data)
 
         if handler:
-            # Keepalive must not wait behind the login snapshot.
-            if msg_id == MsgId.PlayerPingReq:
+            # Login (1001/1003/1005) and ping run on this thread, in arrival
+            # order, matching upstream. The rest of a connection is queued
+            # and answered one at a time so a later reply cannot overtake an
+            # earlier one and make the client send the request again.
+            if msg_id == MsgId.PlayerPingReq or msg_id in cls._SYNC_CMDS:
                 cls._handle_packet(handler, session, data, packet_id, msg_id)
             else:
                 cls._enqueue(session, handler, data, packet_id, msg_id)

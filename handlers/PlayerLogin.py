@@ -31,12 +31,12 @@ class Handler(PacketHandler):
             rsp.status = StatusCode.StatusCode_ACCOUNT_UNAUTH
             session.send(MsgId.PlayerLoginRsp, rsp, packet_id)
             return
-        # is_reconnect is a new socket, not a continuation of the old one.
-        # Stamping PlayerLoginRsp with the previous session's last seq (the
-        # capture showed 71, then 69) makes the client drop it and report
-        # "Server reconnection failed" before it ever sends PlayerMainData.
-        # Leave the per-connection counter at 1 so this reply stays seq 0,
-        # same as the login that actually entered scene 100.
+        # Upstream rejects resume. Answering it replays the login burst on a
+        # new socket and the client disconnects and sends it all again.
+        if req.is_reconnect:
+            rsp.status = StatusCode.StatusCode_FAIL
+            session.send(MsgId.PlayerLoginRsp, rsp, packet_id)
+            return
 
         infos = db.get_players_info(
             player_id,

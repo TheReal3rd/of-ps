@@ -16,10 +16,10 @@ logger = logging.getLogger(__name__)
 # 预编译常量
 _HEADER_STRUCT = struct.Struct(">H")
 _UNAUTH_CMDS = frozenset((1001, 1007, 2201, 2203))
-# Login handshake replies are unsequenced. Ping replies (1008) must keep a
-# real seq: the client heartbeat ignores seq 0, waits about ten seconds, then
-# drops the socket and reports "Server reconnection failed".
-_NOSEQ_CMDS = frozenset((1002, 1004, 1006))
+# Same set as upstream of-ps. Login replies and ping replies stay at seq 0.
+# Numbering ping replies made the client treat each heartbeat as a skipped
+# data packet, drop the socket, and replay the entire login burst.
+_NOSEQ_CMDS = frozenset((1002, 1004, 1006, 1008))
 _COMPRESS_THRESHOLD = Config.COMPRESS_THRESHOLD
 
 id_to_name = {
