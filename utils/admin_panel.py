@@ -83,30 +83,44 @@ def tick_schedules(now: float | None = None) -> int:
     import utils.cmd as cmd
 
     now = time.time() if now is None else now
-    ran = 0
+    # Pick due jobs and mark them run under the lock, then release it before
+    # running commands. A slow command must not block panel add/delete or the
+    # next tick, so command execution happens outside _schedule_lock.
+    due: list[tuple[str, str]] = []
     with _schedule_lock:
         jobs = _load_jobs()
         changed = False
         for job in jobs:
             if not _job_due(job, now):
                 continue
-            command = str(job.get("command") or "").strip()
             job["last_run"] = now
             if int(job.get("every_sec") or 0) <= 0:
                 job["enabled"] = False
             changed = True
-            ran += 1
-            if not command:
-                job["last_result"] = "Empty command."
-                continue
-            try:
-                job["last_result"] = (cmd.run_command(command) or "OK.")[:800]
-            except Exception as exc:
-                logger.exception("scheduled command failed")
-                job["last_result"] = f"Error: {exc}"[:800]
+            due.append((str(job.get("id") or ""), str(job.get("command") or "").strip()))
         if changed:
             _save_jobs(jobs)
-    return ran
+
+    results: dict[str, str] = {}
+    for job_id, command in due:
+        if not command:
+            results[job_id] = "Empty command."
+            continue
+        try:
+            results[job_id] = (cmd.run_command(command) or "OK.")[:800]
+        except Exception as exc:
+            logger.exception("scheduled command failed")
+            results[job_id] = f"Error: {exc}"[:800]
+
+    if results:
+        with _schedule_lock:
+            jobs = _load_jobs()
+            for job in jobs:
+                jid = str(job.get("id") or "")
+                if jid in results:
+                    job["last_result"] = results[jid]
+            _save_jobs(jobs)
+    return len(due)
 
 
 def _scheduler() -> None:
@@ -498,6 +512,20 @@ def _job_when(job: dict) -> str:
     return datetime.fromtimestamp(when).strftime("%Y-%m-%d %H:%M")
 
 
+def _debug_http(method: str, path: str, status: int, started: float) -> None:
+    try:
+        from utils import debug_log
+
+        debug_log.http_action(
+            method,
+            path,
+            status,
+            (time.perf_counter() - started) * 1000,
+        )
+    except Exception:
+        pass
+
+
 class _Handler(BaseHTTPRequestHandler):
     server_version = "of-admin"
 
@@ -505,6 +533,7 @@ class _Handler(BaseHTTPRequestHandler):
         logger.debug("admin panel " + fmt, *args)
 
     def _send(self, status: int, body: bytes, content_type: str, extra: list[tuple[str, str]] | None = None) -> None:
+        self._debug_status = status
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -517,6 +546,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _redirect(self, location: str, cookie: str | None = None) -> None:
+        self._debug_status = 303
         self.send_response(303)
         self.send_header("Location", location)
         if cookie is not None:
@@ -547,6 +577,13 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
+        started = time.perf_counter()
+        try:
+            self._do_GET(path)
+        finally:
+            _debug_http("GET", path, getattr(self, "_debug_status", 0), started)
+
+    def _do_GET(self, path: str) -> None:
         if path == "/login":
             self._send(200, _login_page(), "text/html; charset=utf-8")
             return
@@ -569,6 +606,13 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
+        started = time.perf_counter()
+        try:
+            self._do_POST(path)
+        finally:
+            _debug_http("POST", path, getattr(self, "_debug_status", 0), started)
+
+    def _do_POST(self, path: str) -> None:
         form = self._read_form()
         if path == "/login":
             self._login(form)

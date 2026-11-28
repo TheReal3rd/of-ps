@@ -85,6 +85,10 @@ _DEFAULTS: dict[str, Any] = {
     "gacha": {
         "rotate_banners": False,
     },
+    # When on, logs and handler actions are appended to logs/<date>-log.json.
+    "debug": {
+        "enabled": False,
+    },
 }
 
 # Flat keys used by Config Manager / callers.
@@ -117,6 +121,7 @@ FLAT_KEYS = (
     "GAME_TUNNEL_ENABLED",
     "GAME_TUNNEL_ENDPOINT",
     "GACHA_BANNER_ROTATE",
+    "DEBUG_ENABLED",
 )
 
 _NESTED_SECTIONS = (
@@ -126,6 +131,7 @@ _NESTED_SECTIONS = (
     "login_security",
     "game_tunnel",
     "gacha",
+    "debug",
 )
 
 
@@ -229,6 +235,12 @@ def _normalize_gacha(raw: Any) -> dict[str, Any]:
     return gacha
 
 
+def _normalize_debug(raw: Any) -> dict[str, Any]:
+    dbg = _merge_section(_DEFAULTS["debug"], raw)
+    dbg["enabled"] = bool(dbg.get("enabled", False))
+    return dbg
+
+
 def _deep_defaults(data: dict[str, Any]) -> dict[str, Any]:
     out = dict(_DEFAULTS)
     out.update(
@@ -251,6 +263,7 @@ def _deep_defaults(data: dict[str, Any]) -> dict[str, Any]:
     out["login_security"] = _normalize_login_security(data.get("login_security"))
     out["game_tunnel"] = _normalize_game_tunnel(data.get("game_tunnel"))
     out["gacha"] = _normalize_gacha(data.get("gacha"))
+    out["debug"] = _normalize_debug(data.get("debug"))
     return out
 
 
@@ -297,6 +310,7 @@ def save(data: dict[str, Any]) -> None:
     )
     payload["game_tunnel"] = _normalize_game_tunnel(payload.get("game_tunnel"))
     payload["gacha"] = _normalize_gacha(payload.get("gacha"))
+    payload["debug"] = _normalize_debug(payload.get("debug"))
     text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     path = config_path()
     with _file_lock:
@@ -384,6 +398,13 @@ def game_tunnel() -> dict[str, Any]:
     return _normalize_game_tunnel(tun)
 
 
+def debug_enabled() -> bool:
+    dbg = load().get("debug") or {}
+    if not isinstance(dbg, dict):
+        return False
+    return bool(dbg.get("enabled", False))
+
+
 def as_flat() -> dict[str, Any]:
     """Flat uppercase map for Config Manager compatibility."""
     cfg = load()
@@ -424,6 +445,7 @@ def as_flat() -> dict[str, Any]:
             (cfg.get("game_tunnel") or {}).get("public_endpoint") or ""
         ),
         "GACHA_BANNER_ROTATE": bool((cfg.get("gacha") or {}).get("rotate_banners", False)),
+        "DEBUG_ENABLED": bool((cfg.get("debug") or {}).get("enabled", False)),
     }
 
 
@@ -440,6 +462,7 @@ def set_flat(name: str, value: Any) -> None:
         sec = dict(cfg.get("login_security") or {})
         tun = dict(cfg.get("game_tunnel") or {})
         gacha = dict(cfg.get("gacha") or {})
+        dbg = dict(cfg.get("debug") or {})
         if key == "SHOW_STAFF_ROLE_TAGS":
             cfg["show_staff_role_tags"] = bool(value)
         elif key == "STAFF_TAG_ADMIN":
@@ -497,13 +520,20 @@ def set_flat(name: str, value: Any) -> None:
             tun["public_endpoint"] = str(value or "").strip()
         elif key == "GACHA_BANNER_ROTATE":
             gacha["rotate_banners"] = bool(value)
+        elif key == "DEBUG_ENABLED":
+            dbg["enabled"] = bool(value)
         cfg["discord_report_webhook"] = hook
         cfg["censorship"] = cens
         cfg["email_login"] = mail
         cfg["login_security"] = sec
         cfg["game_tunnel"] = tun
         cfg["gacha"] = gacha
+        cfg["debug"] = dbg
         save(cfg)
+        if key == "DEBUG_ENABLED":
+            from utils import debug_log
+
+            debug_log.invalidate()
         if key in ("GAME_TUNNEL_ENABLED", "GAME_TUNNEL_ENDPOINT"):
             from utils import game_tunnel as game_tunnel_mod
 

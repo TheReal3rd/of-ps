@@ -62,6 +62,9 @@ def start(stop_event: threading.Event = None):
     for h in list(root.handlers):
         root.removeHandler(h)
     root.addHandler(qh)
+    from utils import debug_log
+
+    debug_log.install()
     _consumer_thread = threading.Thread(
         target=_log_consumer_loop, args=(_log_queue, stop_event), daemon=True
     )

@@ -1,9 +1,11 @@
 import logging
+import time
 from typing import Dict
 from concurrent.futures import ThreadPoolExecutor
 import traceback
 
 from network.packet_handler import PacketHandler
+from utils import debug_log
 from utils.scanner import scan_handlers
 from network.msg_id import MsgId
 from config import Config
@@ -71,6 +73,16 @@ class PacketFactory:
                 )
         else:
             logger.warning(f"No handler found for msg_id: {msg_id}")
+            debug_log.handler_action(
+                msg_id=msg_id,
+                msg=id_to_name.get(msg_id, ""),
+                handler="",
+                session=session,
+                packet_id=packet_id,
+                ok=False,
+                ms=0,
+                error="no handler",
+            )
             packet_trace.trace_missing(msg_id, data, session, packet_id)
             cls._log_unknown_packet(msg_id, data)
             # StatusCode_FAIL = 2 → protobuf field 1 varint 2 = \x08\x02
@@ -94,9 +106,14 @@ class PacketFactory:
 
     @classmethod
     def _handle_packet(cls, handler, session, data: bytes, packet_id: int, msg_id: int):
+        started = time.perf_counter()
+        ok = True
+        error = ""
         try:
             handler.handle(session, data, packet_id)
         except Exception as exc:
+            ok = False
+            error = f"{type(exc).__name__}: {exc}"
             exception_traceback = traceback.format_exc()
             logger.error(f"Error processing {msg_id} packet: \n{exception_traceback}")
             packet_trace.trace_error(
@@ -128,6 +145,17 @@ class PacketFactory:
                 notify_handler_error(session, area, exc)
             except Exception:
                 logger.debug("system chat error notify failed", exc_info=True)
+        finally:
+            debug_log.handler_action(
+                msg_id=msg_id,
+                msg=id_to_name.get(msg_id, ""),
+                handler=f"{handler.__class__.__module__}.{handler.__class__.__name__}",
+                session=session,
+                packet_id=packet_id,
+                ok=ok,
+                ms=(time.perf_counter() - started) * 1000,
+                error=error,
+            )
 
     @classmethod
     def _log_unknown_packet(cls, msg_id: int, data: bytes):

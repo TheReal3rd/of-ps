@@ -70,7 +70,6 @@ _HELP_TEXT = (
     "  role [player_id]\n"
     "  mods\n"
     "  players\n"
-    "  repairminigame                     (alias: fixmg)\n"
     "  minigame                           (currently disabled)\n"
     "  link\n"
     "  save\n"

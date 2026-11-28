@@ -112,14 +112,50 @@ def cmd_exec(cmd: str, actor=None) -> str:
             return role_info_cmd(cmds, actor=actor)
         case "mods":
             return mods_list_cmd(cmds)
+        case "debug":
+            return debug_cmd(cmds)
         case "minigame" | "mg":
             return minigame_cmd(cmds, actor=actor)
-        case "repairminigame" | "fixmg":
-            return repair_minigame_cmd(cmds, actor=actor)
         case _:
             msg = f"Unknown command: {cmds[0]}"
             logger.warning(msg)
             return msg
+
+
+def debug_cmd(cmds: list) -> str:
+    """debug [on|off|status] — write logs/<date>-log.json without restarting."""
+    import os
+
+    from utils import debug_log, server_options
+
+    action = (cmds[1] if len(cmds) > 1 else "status").lower()
+    env = os.environ.get("OF_DEBUG", "").strip().lower()
+    env_locked = env in ("1", "true", "on", "yes", "0", "false", "off", "no")
+    if action in ("on", "1", "true", "off", "0", "false"):
+        if env_locked:
+            debug_log.invalidate()
+            state = "on" if debug_log.enabled() else "off"
+            return (
+                f"OF_DEBUG={env} overrides the saved setting. Debug log is {state}. "
+                f"File: {debug_log.current_path()}"
+            )
+        server_options.set_flat("DEBUG_ENABLED", action in ("on", "1", "true"))
+        debug_log.invalidate()
+        state = "on" if debug_log.enabled() else "off"
+        debug_log.event(
+            {
+                "kind": "log",
+                "level": "INFO",
+                "logger": "debug_log",
+                "message": f"Debug log {state}",
+                "error": "",
+            }
+        )
+        return f"Debug log {state}. File: {debug_log.current_path()}"
+    elif action not in ("status", ""):
+        return "Usage: debug [on|off|status]"
+    state = "on" if debug_log.enabled() else "off"
+    return f"Debug log {state}. File: {debug_log.current_path()}"
 
 
 def find_item(cmds: list) -> str:
@@ -1162,24 +1198,6 @@ _MINIGAME_NAMES = {
 }
 
 
-def repair_minigame_cmd(cmds: list, actor=None) -> str:
-    """repairminigame [me/all/player_id] — undo /minigame open fallout."""
-    from utils import minigame_season
-
-    selector = cmds[1] if len(cmds) > 1 else "me"
-    targets = _resolve_targets(selector, actor=actor)
-    if not targets:
-        return "No matching players (use me/all/player_id)."
-    parts = []
-    for session in targets:
-        stats = minigame_season.repair_player_minigame_state(session)
-        parts.append(
-            f"{stats['player_id']}: removed {stats['removed_unlocks']}, "
-            f"closed {stats['closed_activities']}"
-        )
-    return f"Repaired minigame state for {len(targets)} player(s). " + "; ".join(parts)
-
-
 def minigame_cmd(cmds: list, actor=None) -> str:
     """minigame list | open [id|all] [me/all/player_id]
 
@@ -1191,8 +1209,7 @@ def minigame_cmd(cmds: list, actor=None) -> str:
     if not getattr(Config, "MINIGAME_EVERGREEN_ALL", False):
         return (
             "Minigames disabled (TODO): Café/Hot Pot/Christmas/Reunion are not "
-            "working yet. Set MINIGAME_EVERGREEN_ALL when fixed. "
-            "If a prior /minigame open broke you: /repairminigame"
+            "working yet. Set MINIGAME_EVERGREEN_ALL when fixed."
         )
 
     from utils import minigame_season

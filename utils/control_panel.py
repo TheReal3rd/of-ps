@@ -44,7 +44,6 @@ _HELP = (
     "role [id]\n"
     "mods\n"
     "players\n"
-    "repairminigame\n"
     "link\n"
     "save\n"
     "hide / hidepanel\n"

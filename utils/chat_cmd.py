@@ -36,7 +36,6 @@ _HELP_STAFF = (
     "/announce <message>   (/banner /say)\n"
     "/tp <scene_id> [channel]\n"
     "/tpd <dungeon_id>\n"
-    "/repairminigame\n"
     "/time <1-86400>\n"
     "/firework <id> [dur] [start]\n"
     "/players\n"
@@ -176,9 +175,6 @@ def adapt_chat_command(session, raw: str) -> Optional[str]:
     if cmd in ("minigame", "mg"):
         # TODO(minigame): commands kept but feature is disabled server-side.
         return "minigame disabled"
-
-    if cmd in ("repairminigame", "fixmg"):
-        return "repairminigame me"
 
     return " ".join([cmd, *args])
 

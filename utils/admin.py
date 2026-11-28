@@ -77,8 +77,6 @@ _COMMAND_MIN_ROLE: dict[str, str] = {
     "save": ROLE_ADMIN,
     "stop": ROLE_ADMIN,
     "link": ROLE_ADMIN,
-    "repairminigame": ROLE_ADMIN,
-    "fixmg": ROLE_ADMIN,
     "minigame": ROLE_ADMIN,
     "mg": ROLE_ADMIN,
     "setrole": ROLE_ADMIN,

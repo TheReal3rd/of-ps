@@ -214,30 +214,6 @@ def send_close_notice(session, activity_ids=None) -> list:
     return ordered
 
 
-def repair_player_minigame_state(session) -> dict:
-    """Undo minigame-command fallout for one online player.
-
-    Removes GAME_HALL unlock and tells the client those activities are closed.
-    """
-    from config import Config
-    import utils.db as db
-
-    player_id = session.player_id
-    hall = int(getattr(Config, "GAME_HALL_UNLOCK_FUNCTION_ID", 100000043) or 0)
-    removed = db.remove_unlock_functions(player_id, (hall,)) if hall else []
-    if hall:
-        try:
-            db.del_kv(player_id, "unlock_tip", hall)
-        except Exception:
-            pass
-    closed = send_close_notice(session)
-    return {
-        "player_id": player_id,
-        "removed_unlocks": removed,
-        "closed_activities": closed,
-    }
-
-
 def evergreen_activity_entries() -> Dict[int, tuple]:
     """aid -> (kind, template, start_ms, end_ms) for activity_state injection."""
     import time

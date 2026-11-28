@@ -1,6 +1,7 @@
 from fastapi import FastAPI, Request, Response, HTTPException, status
 from fastapi.responses import JSONResponse, PlainTextResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from pathlib import Path
 import json
@@ -65,6 +66,38 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+_HTTP_LOG_SKIP = ("/Resources/", "/Packages/", "/CodePatchTest/", "/assets/")
+
+
+@app.middleware("http")
+async def _debug_http_log(request: Request, call_next):
+    path = request.url.path
+    if "onlineHeartbeat" in path or path.startswith(_HTTP_LOG_SKIP):
+        return await call_next(request)
+    started = time.perf_counter()
+    status_code = 500
+    error = ""
+    try:
+        response = await call_next(request)
+        status_code = int(getattr(response, "status_code", 0) or 0)
+        return response
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        try:
+            from utils import debug_log
+
+            debug_log.http_action(
+                request.method,
+                path,
+                status_code,
+                (time.perf_counter() - started) * 1000,
+                error,
+            )
+        except Exception:
+            pass
 
 
 def _json(data: dict, status_code: int = 200) -> JSONResponse:
@@ -680,7 +713,9 @@ async def api_auth_send_code(request: Request, body: SendCodeRequest):
         return _json({"success": False, "msg": "Invalid email address."})
     if db.email_taken(email):
         return _json(generic)
-    ok, msg = email_auth.send_register_code(email)
+    # SMTP send can block for up to 30s; keep it off the event loop so one slow
+    # or unreachable mail server cannot freeze every other HTTP request.
+    ok, msg = await run_in_threadpool(email_auth.send_register_code, email)
     if not ok and "wait" in (msg or "").lower():
         return _json({"success": False, "msg": msg})
     return _json(generic if ok else {"success": False, "msg": msg})
@@ -734,7 +769,8 @@ async def api_register(request: Request, body: RegisterRequest):
     if not ok:
         return _json({"success": False, "msg": msg})
 
-    user = db.register_sdk_user(username, password, email)
+    # Password hashing (pbkdf2) is CPU heavy; run it off the event loop.
+    user = await run_in_threadpool(db.register_sdk_user, username, password, email)
     if not user:
         return _json({"success": False, "msg": "Could not create account. Try again."})
     return _json(_login_success_payload(user))
@@ -774,7 +810,8 @@ async def api_login(request: Request, login: LoginRequest):
         if create_limited is not None:
             return create_limited
 
-    user = db.get_sdk_user_info(login.username, login.password)
+    # Verifies (and may create) with pbkdf2 hashing; keep it off the event loop.
+    user = await run_in_threadpool(db.get_sdk_user_info, login.username, login.password)
     if not user:
         return _json({"success": False, "msg": fail_msg})
 

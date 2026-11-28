@@ -87,6 +87,12 @@ def main(argv=None):
     args = _parse_args(argv)
     use_panel = _want_panel(args)
 
+    from utils import debug_log
+
+    debug_log.install()
+    if debug_log.enabled():
+        logger.info("Debug log file: %s", debug_log.current_path())
+
     from utils import game_relay, game_tunnel
 
     game_tunnel.apply_runtime()

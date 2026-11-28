@@ -90,6 +90,10 @@ class GameSession:
         client_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         client_socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 524288)
         client_socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
+        # Keepalive so a vanished peer (power loss / NAT drop with no FIN) is
+        # detected instead of parking recv_into forever and leaking a session
+        # slot plus a phantom "online" player.
+        self._enable_keepalive(client_socket)
 
         self._recv_buf = bytearray(self._RECV_BUF_SIZE)
         self._recv_mv = memoryview(self._recv_buf)
@@ -134,6 +138,25 @@ class GameSession:
         self.verified = False
         self.logged_in = False
         self.remote = False
+
+    @staticmethod
+    def _enable_keepalive(sock: socket.socket) -> None:
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        except OSError:
+            return
+        # Idle 60s, probe every 15s, drop after 4 misses (~2 min to detect).
+        for opt, value in (
+            ("TCP_KEEPIDLE", 60),
+            ("TCP_KEEPINTVL", 15),
+            ("TCP_KEEPCNT", 4),
+        ):
+            code = getattr(socket, opt, None)
+            if code is not None:
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, code, value)
+                except OSError:
+                    pass
 
     def run(self):
         self._send_thread = Thread(
