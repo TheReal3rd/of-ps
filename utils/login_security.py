@@ -89,12 +89,30 @@ def _usable_client_host(value: str) -> str:
     return str(addr)
 
 
-def client_reachable_host(request_host: str = "") -> str:
+def _is_loopback(value: str) -> bool:
+    import ipaddress
+
+    host = str(value or "").strip().split("%")[0]
+    if not host:
+        return False
+    if host in ("localhost",):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def client_reachable_host(request_host: str = "", peer_ip: str = "") -> str:
     """Host embedded in dispatch and update URLs.
 
-    A tunnel client always dials its own hop. Otherwise a loopback default
-    would tell a remote player to download updates from their own PC, and the
-    game then falls back to the official CDN.
+    A tunnel client always dials its own hop. A request that arrived over the
+    local landing (relay hop forwards to 127.0.0.1, or we host for ourselves)
+    must keep the client on loopback: its hop tunnels the game TCP, update, and
+    photo CDN traffic onward over TLS. A direct LAN player connects from a real
+    address and is told the real gadget IP. Otherwise a loopback default would
+    tell a remote player to reach the game on their own PC and then fall back to
+    the official CDN.
     """
     from config import Config
 
@@ -105,6 +123,8 @@ def client_reachable_host(request_host: str = "") -> str:
             return "127.0.0.1"
     except Exception:
         pass
+    if _is_loopback(peer_ip):
+        return "127.0.0.1"
     ip = str(getattr(Config, "GAME_SERVER_GADGET_IP", "") or "").strip()
     if ip and ip not in ("127.0.0.1", "localhost", "0.0.0.0", "::1"):
         return ip

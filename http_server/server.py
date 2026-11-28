@@ -106,6 +106,14 @@ def _json(data: dict, status_code: int = 200) -> JSONResponse:
     )
 
 
+def _peer_host(request: Request) -> str:
+    """Raw TCP peer address. Relay-forwarded requests arrive from 127.0.0.1,
+    which is how a relay/local client is told to stay on loopback. Do not use
+    X-Forwarded-For here: the landing decision must reflect the real socket."""
+    client = getattr(request, "client", None)
+    return str(getattr(client, "host", "") or "") if client else ""
+
+
 def _rate_limited(request: Request, bucket: str):
     ip = login_security.client_ip(request)
     ok, retry = login_security.rate_limit_ok(bucket, ip)
@@ -281,7 +289,9 @@ def _official_update_domain(name: str) -> bool:
 async def httpdns_resolve(request: Request):
     """Answer HttpDNS with this server for official update domains only."""
     domain = str(request.query_params.get("domain") or "")
-    host = login_security.client_reachable_host(request.headers.get("host", ""))
+    host = login_security.client_reachable_host(
+        request.headers.get("host", ""), _peer_host(request)
+    )
     official = _official_update_domain(domain)
     ips = [host] if official else []
     logger.info("httpdns %s -> %s", domain or "(empty)", ips or "ignored")
@@ -291,7 +301,9 @@ async def httpdns_resolve(request: Request):
 @app.post("/dispatch/client_hot_update")
 async def route_client_hot_update(request: Request):
     return JSONResponse(
-        DispatchHandler.hot_update(request.headers.get("host", ""))
+        DispatchHandler.hot_update(
+            request.headers.get("host", ""), _peer_host(request)
+        )
     )
 
 
@@ -362,7 +374,9 @@ async def codepatch_cdn_root():
 @app.post("/dispatch/region_info")
 async def route_region_info(request: Request):
     return JSONResponse(
-        DispatchHandler.region_info(request.headers.get("host", ""))
+        DispatchHandler.region_info(
+            request.headers.get("host", ""), _peer_host(request)
+        )
     )
 
 

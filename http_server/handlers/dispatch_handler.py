@@ -11,10 +11,10 @@ class DispatchHandler:
         return login_security.public_base_url()
 
     @staticmethod
-    def hot_update(request_host: str = ""):
+    def hot_update(request_host: str = "", peer_ip: str = ""):
         from utils import login_security
 
-        host = login_security.client_reachable_host(request_host)
+        host = login_security.client_reachable_host(request_host, peer_ip)
         local = f"{login_security.public_scheme()}://{host}:{Config.HTTP_PORT}"
         # Local Resources only — never hand the client an official CDN URL.
         hot_oss = f"{local}/Resources"
@@ -33,10 +33,10 @@ class DispatchHandler:
         )
 
     @staticmethod
-    def region_info(request_host: str = ""):
+    def region_info(request_host: str = "", peer_ip: str = ""):
         from utils import login_security
 
-        host = login_security.client_reachable_host(request_host)
+        host = login_security.client_reachable_host(request_host, peer_ip)
         local = f"{login_security.public_scheme()}://{host}:{Config.HTTP_PORT}"
         return json.loads(
             '{"status":true,"message":"success","gate_tcp_ip":"'
