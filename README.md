@@ -1,172 +1,57 @@
 # of-ps
 
-[中文介绍](https://github.com/byzp/of-ps/blob/main/README_zh.md)
+Private server for OverField. This tree is a fork of [byzp/of-ps](https://github.com/byzp/of-ps). Game data in `resources/` still comes from that project's releases. Do not mix in data from other builds.
 
-## Deployment
+Python 3.10 or newer. From this directory:
 
-### 1. Install Protocol Buffers
-
-This project uses Protocol Buffers to define network communication formats. You need to install the `protoc` compiler and compile the protocol file (`proto/net.proto`) to Python code.
-
-1. Download [protoc](https://github.com/protocolbuffers/protobuf/releases)
-2. Extract and add the `bin` directory to your `PATH` environment variable
-3. Verify installation:
-   ```bash
-   protoc --version
-   libprotoc 33.2
-   ```
-4. Navigate to the `proto` folder and compile `net.proto` (only `net.proto` is required; `cfg.proto` is used for asset conversion):
-   ```bash
-   cd proto
-   protoc net.proto --python_out .
-   ```
-
-### 2. Download Resources
-
-Download the latest `data.zip` from the [releases page](https://github.com/byzp/of-ps/releases) and extract it into the `resources` folder. **Do not use resources from other sources**, as field differences may cause runtime errors.
-
-Expected directory structure:
-```
-of-ps
-├─ .gitignore
-├─ LICENSE
-├─ README.md
-├─ Redirect.py
-├─ build.bat
-├─ config.py
-├─ handlers
-├─ http_server
-├─ main.py
-├─ network
-├─ proto
-│    ├─ __init__.py
-│    ├─ cfg.proto
-│    ├─ net.proto
-│    └─ net_pb2.py
-├─ requirements-client.txt
-├─ requirements-server.txt
-├─ resources
-│    ├─ data
-│    └─ webstatic
-├─ server
-├─ tools
-└─ utils
-```
-
-### 3. Create Virtual Environment & Install Dependencies
-
-**Using venv:**
 ```bash
 python -m venv venv
-.\venv\Scripts\Activate.ps1
-pip install -r requirements-server.txt
-pip install -r requirements-client.txt
+venv/bin/pip install -r requirements-server.txt
+venv/bin/python main.py
 ```
 
-**Using conda:**
-```bash
-conda create -n overfield python=3.10
-conda activate overfield
-pip install -r requirements-server.txt
-pip install -r requirements-client.txt
+`proto/net_pb2.py` is generated with `protoc` from `proto/net.proto` when it is missing. `python main.py --no-panel` skips the local control panel. The launcher in the parent folder starts the process for host mode.
+
+Default ports, all over plain TCP or HTTP unless noted:
+
+| Port | Use |
+| --- | --- |
+| 21000 | HTTP dispatch, login, photos, and client resources |
+| 11033 | Game |
+| 21011 | TLS landing. Joiners reach the two ports above through this |
+| 21110 | Admin panel. Not a game port |
+
+`server_options.json` and `admin.json` are created on first start when they are missing. They are not committed.
+
+## Differences from the original
+
+Original join path is mitmproxy (`Redirect.py`) on the player PC. This fork does not use that.
+
+- Remote players use the launcher landing. Their game stays on `127.0.0.1`. Traffic to this host is TLS on port `21011`, then forwarded to local HTTP and game ports. The relay certificate is created under `data/relay/` on first use.
+- Login replies (`1002`, `1004`, `1006`) and ping replies (`1008`) keep sequence 0, as upstream does. Login and ping run on the receive thread. Every other packet on a connection is answered in arrival order, so one reply cannot pass another.
+- A resumed login (`is_reconnect`) is rejected. The client opens a new login instead of replaying the previous socket's sequence.
+- New accounts can be created with a username and password while email login is off. New characters start in the tutorial scene (`100`) until that gate is cleared.
+- Admin commands, announcements, schedules, mail, and player actions are on port `21110`.
+- `/give all` grants bag items, then unlocks every chat sticker and every emote.
+- Photos are stored and served at their original size from `/cn_prod_main`.
+- Gacha banner rotation, plaza likes, and a JSON debug log (`logs/YYYY-MM-DD-log.json`) are controlled from `server_options.json`.
+- TLS for the HTTP login port stays off unless `server_options.json` turns it on. Game files are not given HTTPS URLs.
+
+## Layout
+
+```
+main.py              process entry
+config.py            ports, versions, gameplay constants
+handlers/            one module per game packet
+http_server/         dispatch, login, photos, resources
+network/             game TCP, packet order, relay
+proto/               net.proto and generated Python
+server/              scene state and notices
+utils/               accounts, commands, admin panel, options
+tools/               maintenance scripts
+resources/           game data from the upstream release
+data/relay/          TLS landing certificate (created locally)
+logs/                debug log when debug mode is on
 ```
 
-### 4. Start the Server
-
-Open a terminal and run (keep this window open):
-```bash
-python main.py
-```
-
-### 5. Start the Proxy (mitmproxy)
-
-Open another terminal and run (keep this window open):
-```bash
-mitmdump --mode local:launcher.exe,PCSDKUI.exe,QtWebEngineProcess.exe,ZFGameBrowser.exe --set connection_strategy=lazy -s .\Redirect.py
-```
-
-- Visit `mitm.it` in your browser
-- Click "Get mitmproxy-ca-cert.p12"
-- Install the certificate
-
-### 6. Launch the Game Client
-
-Find `launcher.exe` in the game folder (e.g. from TapTap):
-```
-E:\TapTap\PC Games\176228\launcher.exe
-```
-
-## Available Console Commands
-
-All commands are defined in [`utils/cmd.py`](./utils/cmd.py) and [`utils/cmd_exec.py`](./utils/cmd_exec.py).
-
-> **Conventions:**
-> - `player_id/all` — target a specific player by ID, or `all` for every connected player
-> - `[param]` — optional parameter
-
-- **Give items** — numeric `item_id`, English or Chinese name, or browse `resources/item_id_names.tsv`. Official EN strings come from the client (`python tools/extract_string_tables.py` then `python tools/export_item_catalog.py`). In-game: `/find gold` / `/give gold 100`.
-   ```
-   give player_id/all/me item_id|name/all [num]
-   find name_or_id
-   # give me gold 100            # English name
-   # give me 金币 100             # Chinese name still works
-   # give 1000001 102 100        # give item 102 to player 1000001 (100 copies)
-   # give all 108                # give item 108 to all players
-   # give all all                # give all items to all players
-   ```
-- **Launch fireworks** — find `id` in `resources/data/FireworksParty.json`
-   ```
-   firework id [dur_time] [start_time]
-   ```
-- **Set scene time** — `num` ranges from 1 to 86400 (seconds)
-   ```
-   time num
-   ```
-- **Teleport (normal scenes)** — find `scene_id` in `resources/data/Scene.json`
-   ```
-   tp player_id/all scene_id [channel_id]
-   ```
-- **Teleport (instances/dungeons)** — find `dungeon_id` in `resources/data/Dungeon.json`
-   ```
-   tpd player_id/all dungeon_id
-   ```
-- **Kick a player**
-   ```
-   kick player_id/all
-   ```
-- **List connected players**
-   ```
-   players
-   ```
-- **List linked (interconnected) servers**
-   ```
-   link
-   ```
-- **Force-save data to database**
-   ```
-   save
-   ```
-- **Stop the server**
-   ```
-   stop
-   ```
-- **Show this help message**
-   ```
-   help
-   ```
-
-## Optional
-
-### Interconnection / KCP Module
-
-The interconnection module allows servers to discover each other and link, enabling players from different servers to interact in the same scene. You need to compile the KCP extension:
-
-```bash
-python utils/kcp/setup.py build_ext --inplace
-```
-
-If you experience frequent disconnections, increase `KCP_MINRTO` at line 69 in `utils/kcp/_kcp.c`, then recompile.
-
-## 
-
-[![Discord](https://img.shields.io/badge/Discord-%235865F2.svg?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/FvsjdMMCY6)
+Live files stay out of git: `player.db`, `server_options.json`, `admin.json`, certificates, photos, and logs.
