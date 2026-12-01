@@ -41,8 +41,11 @@ class PacketFactory:
     # client resend the same requests.
     _SYNC_CMDS = frozenset((1001, 1003, 1005))
     _lane_lock = threading.Lock()
-    _lanes: "dict[int, deque]" = {}
-    _lane_running: "set[int]" = set()
+    # Keyed by the session object itself, not id(session): a closed session's
+    # id() can be reused by a new connection and collide with a stale lane.
+    # Holding the object as the key also keeps it alive until its lane drains.
+    _lanes: "dict[object, deque]" = {}
+    _lane_running: "set[object]" = set()
 
     @classmethod
     def initialize_handlers(cls, package_name: str):
@@ -118,7 +121,7 @@ class PacketFactory:
     @classmethod
     def _enqueue(cls, session, handler, data, packet_id, msg_id):
         """Queue a packet on this session's lane and ensure one drainer runs."""
-        key = id(session)
+        key = session
         start = False
         with cls._lane_lock:
             lane = cls._lanes.get(key)

@@ -325,6 +325,33 @@ async def get_image(version: str, filename: str, request: Request):
     return FileResponse(path=target, filename=os.path.basename(target))
 
 
+@app.get("/content/manifest")
+async def content_manifest():
+    """Optional launcher packs. An empty pack list changes no game files."""
+    from utils import content_catalog
+
+    try:
+        body = content_catalog.manifest()
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    body.pop("_files", None)
+    return JSONResponse(body)
+
+
+@app.get("/content/files/{name}")
+async def content_file(name: str):
+    from utils import content_catalog
+
+    blob = content_catalog.generated_bytes(name)
+    if blob is not None:
+        return Response(content=blob, media_type="application/json")
+    try:
+        path = content_catalog.file_for(name)
+    except (FileNotFoundError, ValueError):
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(path=path, filename=path.name)
+
+
 def _safe_resource_file(*parts: str) -> Path:
     """Resolve a file under resources/ without path traversal."""
     root = APP_DIR.resolve()
@@ -845,6 +872,16 @@ async def login_success():
     )
 
 
+_uvicorn = None
+
+
+def stop() -> None:
+    """Ask uvicorn to release the login port. Used by a soft reboot."""
+    server = _uvicorn
+    if server is not None:
+        server.should_exit = True
+
+
 def start():
     kwargs = {
         "app": "http_server.server:app",
@@ -871,4 +908,8 @@ def start():
         Config.HTTP_PORT,
         "on" if scheme == "https" else "off",
     )
-    uvicorn.run(**kwargs)
+    global _uvicorn
+    config = uvicorn.Config(**kwargs)
+    server = uvicorn.Server(config)
+    _uvicorn = server
+    server.run()

@@ -136,6 +136,9 @@ def main(argv=None):
     from utils import admin_panel
 
     admin_panel.start()
+    from utils import gacha_ball
+
+    gacha_ball.ensure_banner_reboot()
 
     http_thread = threading.Thread(target=http_server.start, daemon=True)
     http_thread.start()
@@ -163,6 +166,21 @@ def main(argv=None):
         logger.exception("photo_share save on shutdown failed")
     # Commit + IN_MEMORY disk snapshot, then close (also stops autosave).
     db.exit()
+
+    from utils import admin_panel
+
+    if admin_panel.reboot_requested():
+        logger.info("Soft reboot: listeners are closing, then this process starts again")
+        try:
+            http_server.stop()
+            http_thread.join(timeout=5)
+        except Exception:
+            logger.exception("HTTP server did not stop for reboot")
+        try:
+            admin_panel.stop()
+        except Exception:
+            logger.exception("admin panel did not stop for reboot")
+        admin_panel.perform_soft_reboot()
     logger.info("Exited cleanly")
 
 

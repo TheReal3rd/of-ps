@@ -11,12 +11,14 @@ import json
 import logging
 import os
 import secrets
+import sys
 import threading
 import time
+from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlparse
 
 from config import Config
 
@@ -29,6 +31,69 @@ _schedule_lock = threading.Lock()
 _server: ThreadingHTTPServer | None = None
 _started = False
 _stop = threading.Event()
+_reboot = threading.Event()
+
+# Recent process log lines for the console tab. The handler only appends;
+# a full buffer drops the oldest line and never blocks the logging call.
+_LOG_LIMIT = 800
+_log_lock = threading.Lock()
+_log_seq = 0
+_logs: deque[dict] = deque()
+_log_handler_installed = False
+
+_TABS = ("players", "tools", "console", "settings")
+
+# Fields the settings tab may write. Kinds: bool, text, int, secret.
+_SETTINGS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
+    (
+        "Staff",
+        (
+            ("SHOW_STAFF_ROLE_TAGS", "Show staff tags", "bool"),
+            ("STAFF_TAG_ADMIN", "Admin tag", "text"),
+            ("STAFF_TAG_MOD", "Mod tag", "text"),
+        ),
+    ),
+    (
+        "Accounts",
+        (
+            ("EMAIL_LOGIN_ENABLED", "Email login", "bool"),
+            ("EMAIL_LOGIN_AUTO_CREATE", "Create accounts from username and password", "bool"),
+            ("EMAIL_LOGIN_SMTP_HOST", "SMTP host", "text"),
+            ("EMAIL_LOGIN_SMTP_PORT", "SMTP port", "int"),
+            ("EMAIL_LOGIN_SMTP_USE_TLS", "SMTP TLS", "bool"),
+            ("EMAIL_LOGIN_SMTP_USER", "SMTP user", "text"),
+            ("EMAIL_LOGIN_SMTP_PASSWORD", "SMTP password", "secret"),
+            ("EMAIL_LOGIN_FROM_EMAIL", "From email", "text"),
+            ("EMAIL_LOGIN_FROM_NAME", "From name", "text"),
+            ("LOGIN_VERIFY_TOKEN", "Require a login token", "bool"),
+            ("LOGIN_MIN_PASSWORD_LENGTH", "Minimum password length", "int"),
+            ("LOGIN_SSL_ENABLED", "HTTPS on the login port", "bool"),
+        ),
+    ),
+    (
+        "Play",
+        (
+            ("GACHA_BALL_ROTATE", "Two gacha balls, a new pair each month", "bool"),
+            ("GACHA_BANNER_ROTATE", "Rotate character gacha banners each month", "bool"),
+            ("CENSORSHIP_ENABLED", "Censorship", "bool"),
+            ("CENSORSHIP_CHAT", "Filter chat", "bool"),
+            ("CENSORSHIP_NICKNAME", "Filter nicknames", "bool"),
+            ("CENSORSHIP_BIO", "Filter bios", "bool"),
+            ("CENSORSHIP_MODE", "Censorship mode (block or replace)", "text"),
+            ("DEBUG_ENABLED", "Debug log file", "bool"),
+        ),
+    ),
+    (
+        "Network",
+        (
+            ("GAME_TUNNEL_ENABLED", "Game tunnel", "bool"),
+            ("GAME_TUNNEL_ENDPOINT", "Tunnel public endpoint", "text"),
+            ("DISCORD_REPORT_WEBHOOK_ENABLED", "Discord report webhook", "bool"),
+            ("DISCORD_REPORT_WEBHOOK_URL", "Discord webhook URL", "text"),
+            ("DISCORD_REPORT_WEBHOOK_USERNAME", "Discord webhook name", "text"),
+        ),
+    ),
+)
 
 _SCHEDULE_PATH = Path(__file__).resolve().parents[1] / "data" / "admin_schedules.json"
 
@@ -49,6 +114,35 @@ def _load_jobs() -> list[dict]:
     if not isinstance(data, list):
         return []
     return [row for row in data if isinstance(row, dict)]
+
+
+def ensure_job(job_id: str, command: str, run_at: float, enabled: bool = True) -> None:
+    """Insert or update one scheduled command. Used for the monthly banner restart."""
+    with _schedule_lock:
+        jobs = _load_jobs()
+        found = False
+        for job in jobs:
+            if str(job.get("id") or "") != job_id:
+                continue
+            job["command"] = command
+            job["every_sec"] = 0
+            job["run_at"] = float(run_at)
+            job["enabled"] = bool(enabled)
+            found = True
+            break
+        if not found:
+            jobs.append(
+                {
+                    "id": job_id,
+                    "command": command,
+                    "every_sec": 0,
+                    "run_at": float(run_at),
+                    "enabled": bool(enabled),
+                    "last_run": 0,
+                    "last_result": "",
+                }
+            )
+        _save_jobs(jobs)
 
 
 def _save_jobs(jobs: list[dict]) -> None:
@@ -199,6 +293,132 @@ def _drop_session(token: str) -> None:
         _sessions.pop(token, None)
 
 
+class _LogFeed(logging.Handler):
+    """Keep a bounded copy of log records for the console tab."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        global _log_seq
+        try:
+            text = self.format(record)
+        except Exception:
+            return
+        if len(text) > 4000:
+            text = text[:4000] + "…"
+        with _log_lock:
+            _log_seq += 1
+            _logs.append(
+                {
+                    "n": _log_seq,
+                    "level": record.levelname,
+                    "text": text,
+                }
+            )
+            while len(_logs) > _LOG_LIMIT:
+                _logs.popleft()
+
+
+def install_log_feed() -> None:
+    """Attach the console buffer to the root logger. Safe to call twice."""
+    global _log_handler_installed
+    root = logging.getLogger()
+    if _log_handler_installed or any(isinstance(h, _LogFeed) for h in root.handlers):
+        _log_handler_installed = True
+        return
+    handler = _LogFeed(level=logging.INFO)
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
+    root.addHandler(handler)
+    _log_handler_installed = True
+
+
+def recent_logs(after: int = 0, limit: int = 200) -> dict:
+    """Lines with n > after, oldest first, capped to the newest `limit`."""
+    with _log_lock:
+        rows = [row for row in _logs if int(row["n"]) > int(after)]
+    if len(rows) > limit:
+        rows = rows[-limit:]
+    return {"lines": rows}
+
+
+def reboot_requested() -> bool:
+    return _reboot.is_set()
+
+
+def request_soft_reboot() -> str:
+    """Ask the main loop to save, release ports, and re-exec this process.
+
+    The HTTP response is sent by the caller first. The stop signal is delayed
+    so that response can leave before the listeners close.
+    """
+    if _reboot.is_set():
+        return "A restart is already in progress."
+    _reboot.set()
+
+    def _go() -> None:
+        time.sleep(0.4)
+        logger.info("Soft reboot requested from the admin panel")
+        try:
+            import utils.cmd as cmd
+
+            cmd._stop_event.set()
+        except Exception:
+            logger.exception("could not signal the server to stop for reboot")
+
+    threading.Thread(target=_go, name="admin-reboot", daemon=True).start()
+    return "Saving and restarting the server. This page will reconnect when it is back."
+
+
+def apply_settings(form: dict) -> str:
+    """Write the settings form through server_options.set_flat."""
+    from utils import server_options
+
+    current = server_options.as_flat()
+    changed = 0
+    errors: list[str] = []
+    for _title, fields in _SETTINGS:
+        for key, _label, kind in fields:
+            if kind == "secret" and not str(form.get(key) or "").strip():
+                continue
+            raw = form.get(key, "")
+            try:
+                if kind == "bool":
+                    value = str(raw).lower() in ("1", "true", "on", "yes")
+                elif kind == "int":
+                    value = int(str(raw).strip())
+                else:
+                    value = str(raw)
+            except (TypeError, ValueError):
+                errors.append(key)
+                continue
+            if current.get(key) == value:
+                continue
+            try:
+                server_options.set_flat(key, value)
+                current[key] = value
+                changed += 1
+            except Exception as exc:
+                errors.append(f"{key}: {exc}")
+    if errors:
+        return "Saved {0} setting(s). Not applied: {1}".format(changed, ", ".join(errors))
+    if changed == 0:
+        return "No settings changed."
+    return f"Saved {changed} setting(s). Restart to apply listen ports and HTTPS."
+
+
+def perform_soft_reboot() -> None:
+    """Replace this process with a new copy of the same command.
+
+    Call only after the database has been saved and the listeners have been
+    closed. os.execv keeps the process id, so a launcher waiting on this
+    process keeps its handle.
+    """
+    argv = [sys.executable, *sys.argv]
+    logger.info("Soft reboot exec: %s", " ".join(argv))
+    logging.shutdown()
+    os.execv(sys.executable, argv)
+
+
 _ITEM_PATH = Path(__file__).resolve().parents[1] / "resources" / "item_id_names.tsv"
 _item_cache: list[dict] | None = None
 
@@ -255,13 +475,19 @@ def _page(title: str, body: str, *, wide: bool = False) -> bytes:
 html, body {{ height:100%; margin:0; background:#12171c; color:#e7eef3; font:14px/1.4 "Segoe UI", sans-serif; }}
 body.login {{ display:flex; align-items:center; justify-content:center; }}
 body.login form {{ width:min(420px, calc(100% - 32px)); }}
-body.panel {{ display:grid; grid-template-columns:minmax(300px, 32vw) minmax(0, 1fr); height:100vh; }}
-aside, main {{ min-height:0; overflow:auto; }}
-aside {{ border-right:1px solid #2c3944; padding:12px; background:#161d24; }}
-main {{ padding:12px 16px 20px; display:grid; grid-template-columns:1fr 1fr; gap:12px; align-content:start; }}
+body.panel {{ display:flex; flex-direction:column; height:100vh; }}
 h1 {{ font-size:18px; margin:0; }}
 h2 {{ font-size:15px; margin:0 0 8px; }}
-.top {{ display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:8px; }}
+.top {{ display:flex; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid #2c3944; background:#161d24; }}
+.top form {{ background:transparent; border:0; padding:0; }}
+.tabs {{ display:flex; gap:6px; flex:1; }}
+.tabs button {{ background:#3a4652; }}
+.tabs button.on {{ background:#1f8a78; }}
+.tab {{ display:none; flex:1; min-height:0; overflow:auto; padding:12px 16px 20px; }}
+#tab-players.on, #tab-tools.on {{ display:grid; grid-template-columns:minmax(280px, 34vw) minmax(0, 1fr); gap:12px; align-content:start; }}
+#tab-tools.on {{ grid-template-columns:1fr 1fr; }}
+#tab-console.on, #tab-settings.on {{ display:block; }}
+#console {{ height:calc(100vh - 150px); overflow:auto; white-space:pre-wrap; background:#0e1419; border:1px solid #2c3944; border-radius:8px; padding:10px; margin:0; font:12px/1.45 ui-monospace, monospace; }}
 form, .card {{ background:#1c242c; border:1px solid #2c3944; border-radius:10px; padding:12px; margin:0; }}
 .span2 {{ grid-column:1 / -1; }}
 label {{ display:block; margin:8px 0 4px; color:#b7c6d1; }}
@@ -305,7 +531,54 @@ def _login_page(error: str = "") -> bytes:
     return _page("Admin sign in", body)
 
 
-def _panel_page(session: dict, flash: str = "") -> bytes:
+def _settings_html(csrf: str) -> str:
+    from utils import server_options
+
+    values = server_options.as_flat()
+    blocks: list[str] = []
+    for title, fields in _SETTINGS:
+        rows: list[str] = []
+        for key, label, kind in fields:
+            current = values.get(key, "")
+            if kind == "bool":
+                checked = " checked" if current else ""
+                control = (
+                    f"<input type='hidden' name='{key}' value='0'>"
+                    f"<label><input type='checkbox' name='{key}' value='1' "
+                    f"style='width:auto'{checked}> {html.escape(label)}</label>"
+                )
+            elif kind == "secret":
+                control = (
+                    f"<label>{html.escape(label)}</label>"
+                    f"<input name='{key}' type='password' autocomplete='new-password' "
+                    f"placeholder='Leave blank to keep the current value'>"
+                )
+            elif kind == "int":
+                control = (
+                    f"<label>{html.escape(label)}</label>"
+                    f"<input name='{key}' type='number' value='{html.escape(str(current))}'>"
+                )
+            else:
+                control = (
+                    f"<label>{html.escape(label)}</label>"
+                    f"<input name='{key}' value='{html.escape(str(current))}'>"
+                )
+            rows.append(control)
+        blocks.append(
+            f"<div class='card'><h2>{html.escape(title)}</h2>{''.join(rows)}</div>"
+        )
+    return (
+        "<form method='post' action='/settings'>"
+        f"<input type='hidden' name='csrf' value='{html.escape(csrf)}'>"
+        "<input type='hidden' name='tab' value='settings'>"
+        "<p>Saved options are read again on the next use. Listen ports and HTTPS "
+        "take effect after a restart.</p>"
+        + "".join(blocks)
+        + "<button type='submit'>Save settings</button></form>"
+    )
+
+
+def _panel_page(session: dict, flash: str = "", tab: str = "players") -> bytes:
     user = session["user"]
     csrf = html.escape(session["csrf"])
     note = f"<p class='flash'>{html.escape(flash)}</p>" if flash else ""
@@ -324,6 +597,7 @@ def _panel_page(session: dict, flash: str = "") -> bytes:
         "<tr><td><code>{cmd}</code></td><td>{when}</td><td>{state}</td><td>{result}</td><td>"
         "<form method='post' action='/schedule/delete' style='margin:0'>"
         "<input type='hidden' name='csrf' value='{csrf}'>"
+        "<input type='hidden' name='tab' value='tools'>"
         "<input type='hidden' name='id' value='{jid}'>"
         "<button class='quiet' type='submit'>Remove</button></form></td></tr>".format(
             cmd=html.escape(str(job.get("command") or "")),
@@ -335,9 +609,29 @@ def _panel_page(session: dict, flash: str = "") -> bytes:
         )
         for job in jobs
     ) or "<tr><td colspan='5'>No scheduled commands.</td></tr>"
+    if tab not in _TABS:
+        tab = "players"
+    on = {name: " on" if name == tab else "" for name in _TABS}
+    settings = _settings_html(session["csrf"])
     body = f"""
+<div class="top">
+<h1>{html.escape(user['username'])}</h1>
+<nav class="tabs">
+<button type="button" data-tab="players" class="{on['players'].strip()}">Players</button>
+<button type="button" data-tab="tools" class="{on['tools'].strip()}">Tools</button>
+<button type="button" data-tab="console" class="{on['console'].strip()}">Console</button>
+<button type="button" data-tab="settings" class="{on['settings'].strip()}">Settings</button>
+</nav>
+<form method="post" action="/reboot" onsubmit="return confirm('Save and restart the server?');">
+<input type="hidden" name="csrf" value="{csrf}">
+<button class="warn" type="submit">Restart</button>
+</form>
+<form method="post" action="/logout"><input type="hidden" name="csrf" value="{csrf}"><button class="quiet" type="submit">Sign out</button></form>
+</div>
+{note}
+<section id="tab-players" class="tab{on['players']}">
 <aside>
-<div class="top"><h1>Players</h1><span>{len(players)} online</span></div>
+<div class="row" style="justify-content:space-between;margin-bottom:8px"><h2>Players</h2><span>{len(players)} online</span></div>
 <input id="player-filter" placeholder="Filter name or id" style="margin-bottom:8px">
 <div id="player-list">{player_html}</div>
 <label>Selected player</label>
@@ -356,25 +650,29 @@ def _panel_page(session: dict, flash: str = "") -> bytes:
 </div>
 <form method="post" action="/command" style="margin-top:12px">
 <input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="tab" value="players">
 <input type="hidden" name="command" value="save">
 <button type="submit">Save database</button>
 </form>
 <form id="player-form" method="post" action="/player" hidden>
 <input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="tab" value="players">
 <input type="hidden" name="player_id" id="player-form-id">
 <input type="hidden" name="action" id="player-form-action">
 <input type="hidden" name="duration" id="player-form-duration">
 <input type="hidden" name="reason" id="player-form-reason">
 </form>
 </aside>
-<main>
-<div class="top span2"><h1>{html.escape(user['username'])}</h1>
-<form method="post" action="/logout"><input type="hidden" name="csrf" value="{csrf}"><button class="quiet" type="submit">Sign out</button></form>
+<div class="card">
+<h2>Selected player</h2>
+<p>Kick, ban, and mute use the player id on the left. Mail this player opens Tools with that id filled in.</p>
 </div>
-{note}
+</section>
+<section id="tab-tools" class="tab{on['tools']}">
 <form method="post" action="/announce">
 <h2>Announcement</h2>
 <input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="tab" value="tools">
 <textarea name="message" rows="4" required></textarea>
 <label><input type="checkbox" name="fireworks" value="1" style="width:auto"> Fireworks</label>
 <button type="submit">Send</button>
@@ -382,12 +680,14 @@ def _panel_page(session: dict, flash: str = "") -> bytes:
 <form method="post" action="/command">
 <h2>Command</h2>
 <input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="tab" value="tools">
 <input name="command" placeholder="players" required>
 <button type="submit">Run</button>
 </form>
 <form class="span2" method="post" action="/mail" id="mail-form">
 <h2>Mail</h2>
 <input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="tab" value="tools">
 <input type="hidden" name="items" id="mail-items">
 <div class="row">
 <div><label>Who</label><input name="target" id="mail-target" placeholder="all or a player id" required></div>
@@ -413,6 +713,7 @@ def _panel_page(session: dict, flash: str = "") -> bytes:
 <form method="post" action="/schedule">
 <h2>Schedule</h2>
 <input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="tab" value="tools">
 <label>Command</label>
 <input name="command" placeholder="announce Maintenance in 10 minutes." required>
 <div class="row">
@@ -425,7 +726,15 @@ def _panel_page(session: dict, flash: str = "") -> bytes:
 <h2>Scheduled</h2>
 <table><tr><th>Command</th><th>When</th><th></th><th>Last result</th><th></th></tr>{job_rows}</table>
 </div>
-</main>
+</section>
+<section id="tab-console" class="tab{on['console']}">
+<h2>Console</h2>
+<p>Live process log. New lines appear about once a second.</p>
+<pre id="console"></pre>
+</section>
+<section id="tab-settings" class="tab{on['settings']}">
+{settings}
+</section>
 <script>
 const csrf = {json.dumps(session["csrf"])};
 const players = document.querySelectorAll(".player");
@@ -455,7 +764,32 @@ document.querySelectorAll("[data-act]").forEach(btn => btn.addEventListener("cli
 document.getElementById("use-mail").addEventListener("click", () => {{
   const id = playerId.value.trim();
   if (id) document.getElementById("mail-target").value = id;
+  showTab("tools");
 }});
+function showTab(name) {{
+  document.querySelectorAll(".tab").forEach(node => node.classList.toggle("on", node.id === "tab-" + name));
+  document.querySelectorAll("[data-tab]").forEach(node => node.classList.toggle("on", node.dataset.tab === name));
+  if (name === "console") pullLogs();
+}}
+document.querySelectorAll("[data-tab]").forEach(btn => btn.addEventListener("click", () => showTab(btn.dataset.tab)));
+const consoleBox = document.getElementById("console");
+let logAfter = 0;
+let stick = true;
+consoleBox.addEventListener("scroll", () => {{
+  stick = consoleBox.scrollHeight - consoleBox.scrollTop - consoleBox.clientHeight < 48;
+}});
+function pullLogs() {{
+  fetch("/api/logs?after=" + logAfter).then(r => r.json()).then(data => {{
+    const lines = data.lines || [];
+    if (!lines.length) return;
+    const chunk = lines.map(line => line.text).join("\\n") + "\\n";
+    consoleBox.textContent += chunk;
+    logAfter = lines[lines.length - 1].n;
+    if (stick) consoleBox.scrollTop = consoleBox.scrollHeight;
+  }}).catch(() => {{}});
+}}
+setInterval(pullLogs, 1000);
+pullLogs();
 const picked = [];
 const results = document.getElementById("item-results");
 const pickedBox = document.getElementById("item-picked");
@@ -595,6 +929,18 @@ class _Handler(BaseHTTPRequestHandler):
             body = json.dumps(item_catalog(), ensure_ascii=False).encode("utf-8")
             self._send(200, body, "application/json")
             return
+        if path == "/api/logs":
+            if session is None:
+                self._send(401, b"{}", "application/json")
+                return
+            query = parse_qs(urlparse(self.path).query)
+            try:
+                after = int((query.get("after") or ["0"])[-1])
+            except ValueError:
+                after = 0
+            body = json.dumps(recent_logs(after), ensure_ascii=False).encode("utf-8")
+            self._send(200, body, "application/json")
+            return
         if path != "/":
             self._send(404, b"Not found", "text/plain; charset=utf-8")
             return
@@ -628,7 +974,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._redirect("/login", "of_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
             return
         flash = self._act(path, form)
-        self._send(200, _panel_page(session, flash), "text/html; charset=utf-8")
+        tab = str(form.get("tab") or "players")
+        self._send(200, _panel_page(session, flash, tab), "text/html; charset=utf-8")
 
     def _login(self, form: dict) -> None:
         from utils import login_security
@@ -679,6 +1026,10 @@ class _Handler(BaseHTTPRequestHandler):
             return _add_job(form)
         if path == "/schedule/delete":
             return _delete_job(str(form.get("id") or ""))
+        if path == "/settings":
+            return apply_settings(form)
+        if path == "/reboot":
+            return request_soft_reboot()
         return "Unknown action."
 
 
@@ -750,6 +1101,25 @@ def _delete_job(job_id: str) -> str:
     return "Removed."
 
 
+def stop() -> None:
+    """Close the admin listener so a restart can bind the port."""
+    global _server, _started
+    server = _server
+    _server = None
+    _started = False
+    _stop.set()
+    if server is None:
+        return
+    try:
+        server.shutdown()
+    except Exception:
+        pass
+    try:
+        server.server_close()
+    except Exception:
+        pass
+
+
 def status_line() -> str:
     host = str(getattr(Config, "ADMIN_PANEL_HOST", "0.0.0.0") or "0.0.0.0")
     port = int(getattr(Config, "ADMIN_PANEL_PORT", 21110) or 21110)
@@ -781,6 +1151,7 @@ def start() -> None:
         return
     _server = server
     _started = True
+    install_log_feed()
     threading.Thread(target=server.serve_forever, name="admin-panel", daemon=True).start()
     threading.Thread(target=_scheduler, name="admin-schedule", daemon=True).start()
     logger.info(

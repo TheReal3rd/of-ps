@@ -10,6 +10,7 @@ from cramjam import snappy
 from config import Config
 from proto.net_pb2 import ScenePlayer, PosColor, PacketHead
 from network.packet_factory import PacketFactory
+import utils.packet_trace as packet_trace
 
 logger = logging.getLogger(__name__)
 
@@ -290,8 +291,6 @@ class GameSession:
         # 防止message被修改导致并发问题
         data_bytes = message if is_bin else message.SerializeToString()
         try:
-            import utils.packet_trace as packet_trace
-
             if not is_bin:
                 packet_trace.trace("send", msg_id, self, packet_id, data_bytes)
             else:

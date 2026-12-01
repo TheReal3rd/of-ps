@@ -8,6 +8,7 @@ import math
 import time
 
 from proto.net_pb2 import (
+    GetLifeSkillRsp,
     LifeSkillLevelUpReq,
     LifeSkillLevelUpRsp,
     StatusCode,
@@ -83,14 +84,28 @@ def _consume_force(session, rsp, remaining_sec):
     return True
 
 
-def _finished_start(now, need_time):
-    """start_study_time that makes remaining study time <= 0 on the client.
+def _need_time(levels, lv):
+    row = _level_row(levels, lv)
+    return int((row or {}).get("need_time", 0) or 0)
 
-    Must be non-zero so proto3 serializes the field (0 is omitted on the wire
-    and a merging client would keep the old in-progress timestamp).
+
+def study_remaining(levels, lv, start_time, now):
+    """Seconds left on the level currently being studied. 0 means it is done."""
+    need = _need_time(levels, lv)
+    start_time = int(start_time or 0)
+    if lv < 1 or start_time <= 0 or need <= 0:
+        return 0
+    return max(0, start_time + need - int(now))
+
+
+def finished_start():
+    """start_study_time that is already complete.
+
+    Proto3 drops 0, and a client that merges fields would keep the old
+    in-progress timestamp. 1 is on the wire and is decades before now, so
+    remaining study time is zero.
     """
-    need_time = max(int(need_time or 0), 1)
-    return max(1, int(now) - need_time)
+    return 1
 
 
 def _fill_skills(msg_life_skill, life_type, skills):
@@ -104,13 +119,30 @@ def _fill_skills(msg_life_skill, life_type, skills):
         sk.start_study_time = start_time
 
 
+def _push_skills(session, life_type, skills):
+    """Full skill snapshot. The level-up notice restarts the study timer, so a
+    finished upgrade is published on GetLifeSkillRsp, which replaces skill state.
+    """
+    snap = GetLifeSkillRsp()
+    snap.status = StatusCode.StatusCode_OK
+    snap.life_type = life_type
+    for skill_id, (lv, start_time) in sorted(skills.items()):
+        skill = snap.skill_info.add()
+        skill.skill_id = skill_id
+        skill.lv = lv
+        skill.start_study_time = int(start_time or 0)
+    session.send(MsgId.GetLifeSkillRsp, snap, 0)
+
+
 def _emit(session, rsp, packet_id, life_type, skills, send_notice=True):
     _fill_skills(rsp.life_skills, life_type, skills)
     session.send(MsgId.LifeSkillLevelUpRsp, rsp, packet_id)
-
-    # Official traffic only shows LifeSkillLevelUpRsp. A follow-up Notice can
-    # re-arm the study CD coroutine on the client after force-complete.
+    # A LifeSkillLevelUpNotice is how a newly started study arms its timer.
+    # Force-complete must not send one: the client treats that notice as a new
+    # study and the countdown starts over. Push GetLifeSkillRsp instead so the
+    # panel replaces the in-progress row with the finished one.
     if not send_notice:
+        _push_skills(session, life_type, skills)
         return
 
     _n = LifeSkillLevelUpNotice()
@@ -134,9 +166,15 @@ class Handler(PacketHandler):
 
         now = int(time.time())
 
-        def fail(code):
+        def fail(code, skills=None):
             rsp.status = code
+            if skills is not None:
+                _fill_skills(rsp.life_skills, req.life_type, skills)
             session.send(MsgId.LifeSkillLevelUpRsp, rsp, packet_id)  # 1393,1394
+            # A speed-up that cannot start the next level still has to correct
+            # the panel, or the client keeps the old countdown.
+            if skills is not None and req.is_force_study:
+                _push_skills(session, req.life_type, skills)
             return
 
         levels, lv_key, need_key = _skill_cfg(req.life_type, req.skill_id)
@@ -151,47 +189,41 @@ class Handler(PacketHandler):
             fail(StatusCode.StatusCode_PlayerLifeSkillNotExist)
             return
 
-        # Force-study while a timer is running: finish current study only.
-        if req.is_force_study and lv >= 1:
-            cur_row = _level_row(levels, lv)
-            need_time = int((cur_row or {}).get("need_time", 0) or 0)
-            if start_time and need_time and now < start_time + need_time:
-                remaining = start_time + need_time - now
-                if not _consume_force(session, rsp, remaining):
-                    fail(StatusCode.StatusCode_ITEM_NOT_ENOUGH)
-                    return
-                done_start = _finished_start(now, need_time)
-                skills[req.skill_id] = (lv, done_start)
-                db.set_life_skills(session.player_id, req.life_type, skills)
-                # No Notice — client applies Rsp (is_force_study + finished time).
-                _emit(
-                    session,
-                    rsp,
-                    packet_id,
-                    req.life_type,
-                    skills,
-                    send_notice=False,
-                )
+        # Force-study while a timer is running: finish this level only.
+        # Do not raise the stored level again; it was raised when study began.
+        if req.is_force_study and study_remaining(levels, lv, start_time, now) > 0:
+            remaining = study_remaining(levels, lv, start_time, now)
+            if not _consume_force(session, rsp, remaining):
+                fail(StatusCode.StatusCode_ITEM_NOT_ENOUGH, skills)
                 return
+            skills[req.skill_id] = (lv, finished_start())
+            db.set_life_skills(session.player_id, req.life_type, skills)
+            _emit(
+                session,
+                rsp,
+                packet_id,
+                req.life_type,
+                skills,
+                send_notice=False,
+            )
+            return
 
         max_lv = max(e.get("level", 0) for e in levels)
         if lv >= max_lv:
-            fail(StatusCode.StatusCode_LifeSkillMaxLv)
+            fail(StatusCode.StatusCode_LifeSkillMaxLv, skills)
             return
         cfg = _level_row(levels, lv + 1)
         if cfg is None:
-            fail(StatusCode.StatusCode_CFG_NOT_FOUND)
+            fail(StatusCode.StatusCode_CFG_NOT_FOUND, skills)
             return
         # 生活等级需求(need_cook_level / need_spin_level 等)
         if lv_key and cfg.get(lv_key, 0) > _life_level(session.player_id, req.life_type):
-            fail(StatusCode.StatusCode_LifeLvNotEnough)
+            fail(StatusCode.StatusCode_LifeLvNotEnough, skills)
             return
         # 上一级仍在学习中时, 非强制学习不可继续升下一级
         if lv >= 1 and not req.is_force_study:
-            prev_row = _level_row(levels, lv)
-            prev_time = int((prev_row or {}).get("need_time", 0) or 0)
-            if start_time and now < start_time + prev_time:
-                fail(StatusCode.StatusCode_SkillAlreadyStudy)
+            if study_remaining(levels, lv, start_time, now) > 0:
+                fail(StatusCode.StatusCode_SkillAlreadyStudy, skills)
                 return
         # 汇总消耗: need_currency + *_need_item 材料(原子扣除)
         needs = {}
@@ -208,7 +240,7 @@ class Handler(PacketHandler):
         if needs:
             for iid, cnt in needs.items():
                 if items_util.get_num(session.player_id, iid) < cnt:
-                    fail(StatusCode.StatusCode_ITEM_NOT_ENOUGH)
+                    fail(StatusCode.StatusCode_ITEM_NOT_ENOUGH, skills)
                     return
             if not items_util.consume_items(
                 session.player_id,
@@ -216,7 +248,7 @@ class Handler(PacketHandler):
                 pack_notice=pack,
                 session=session,
             ):
-                fail(StatusCode.StatusCode_ITEM_NOT_ENOUGH)
+                fail(StatusCode.StatusCode_ITEM_NOT_ENOUGH, skills)
                 return
             for it in pack.items:
                 rsp.items.add().CopyFrom(it)
@@ -226,19 +258,20 @@ class Handler(PacketHandler):
         # Force-study on level-up: also pay to skip the new level's wait.
         if req.is_force_study and new_need > 0:
             if not _consume_force(session, rsp, new_need):
-                fail(StatusCode.StatusCode_ITEM_NOT_ENOUGH)
+                fail(StatusCode.StatusCode_ITEM_NOT_ENOUGH, skills)
                 return
 
         skills = db.get_life_skills(session.player_id, req.life_type)
         lv, _ = skills.get(req.skill_id, (0, 0))
         lv += 1
-        if req.is_force_study:
-            start = _finished_start(now, new_need)
-        else:
-            start = now
+        # A forced upgrade is stored already finished. A normal upgrade stores
+        # the real start so the countdown matches the level's need_time.
+        start = finished_start() if req.is_force_study else now
         skills[req.skill_id] = (lv, start)
         db.set_life_skills(session.player_id, req.life_type, skills)
 
+        # Count the level when it is granted. Speed-up of a study that already
+        # counted this level must not count it again (that path returns above).
         achieve_track.report(session, "learn_life_skill", life_type=req.life_type)
         _emit(
             session,

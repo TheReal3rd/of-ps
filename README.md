@@ -1,6 +1,6 @@
 # of-ps
 
-Private server for OverField. This tree is a fork of [byzp/of-ps](https://github.com/byzp/of-ps). Game data in `resources/` still comes from that project's releases. Do not mix in data from other builds.
+Private server for OverField **1.0.9** global (build `ef00bcd296e82ea4ebeeced2acc8d6e0`, Unity **2021.3.45f2**). Resource package `2026-10-24-12-00-58_2026-11-23-15-53-19`. This tree is a fork of [byzp/of-ps](https://github.com/byzp/of-ps). Game data in `resources/` still comes from that project's releases. Do not mix in data from other builds.
 
 Python 3.10 or newer. From this directory:
 
@@ -34,7 +34,7 @@ Original join path is mitmproxy (`Redirect.py`) on the player PC. This fork does
 - Admin commands, announcements, schedules, mail, and player actions are on port `21110`.
 - `/give all` grants bag items, then unlocks every chat sticker and every emote.
 - Photos are stored and served at their original size from `/cn_prod_main`.
-- Gacha banner rotation, plaza likes, and a JSON debug log (`logs/YYYY-MM-DD-log.json`) are controlled from `server_options.json`.
+- Two gacha-ball machines are chosen for the current calendar month. Their open time is local midnight on the 1st and their close time is local midnight on the next 1st. The launcher downloads that banner. A scheduled `reboot` at the month change pushes the new window to players who are still online, then restarts the server. Plaza likes and a JSON debug log (`logs/YYYY-MM-DD-log.json`) are controlled from `server_options.json`.
 - TLS for the HTTP login port stays off unless `server_options.json` turns it on. Game files are not given HTTPS URLs.
 
 ## Layout

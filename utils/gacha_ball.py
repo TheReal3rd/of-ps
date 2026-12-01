@@ -89,11 +89,97 @@ def canonical_activity_id(template_id: int) -> Tuple[int, int]:
     return (template_id, 0)
 
 
+def ball_rotation_enabled() -> bool:
+    """Two machines per month. Missing config stays on so a pack is published."""
+    try:
+        from utils import server_options
+
+        gacha = server_options.load().get("gacha") or {}
+        return bool(gacha.get("rotate_balls", True))
+    except Exception:
+        return True
+
+
+def month_bounds(when: Optional[datetime] = None) -> Tuple[datetime, datetime]:
+    """Local start of this month and local start of the next month."""
+    when = when or datetime.now()
+    start = when.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    if start.month == 12:
+        end = start.replace(year=start.year + 1, month=1)
+    else:
+        end = start.replace(month=start.month + 1)
+    return start, end
+
+
+def featured_template_ids(when: Optional[datetime] = None) -> Tuple[int, ...]:
+    """The two gacha balls for this calendar month. Stable for every player."""
+    from utils.gacha_pool import pick_monthly_banners
+
+    when = when or datetime.now()
+    chosen = pick_monthly_banners(tuple(sorted(templates())), when.year, when.month)
+    return tuple(int(item) for item in chosen)
+
+
+def banner_document(when: Optional[datetime] = None) -> dict:
+    """The banner the server builds and the launcher downloads."""
+    when = when or datetime.now()
+    open_at, close_at = month_bounds(when)
+    balls = []
+    for tmpl in featured_template_ids(when):
+        meta = templates().get(tmpl) or {}
+        pool = pools().get(meta.get("turntable_pool_i_d"), {})
+        items = []
+        for it in pool.get("turntable_pool_item") or ():
+            items.append(
+                {
+                    "index": it.get("index"),
+                    "item_id": it.get("item_i_d"),
+                    "num": it.get("item_num"),
+                    "limit": it.get("limit_num"),
+                    "special": bool(it.get("is_special")),
+                }
+            )
+        activity_id, _start = canonical_activity_id(tmpl)
+        balls.append(
+            {
+                "template_id": tmpl,
+                "activity_id": activity_id,
+                "title": title_of(tmpl),
+                "items": items,
+            }
+        )
+    return {
+        "month": f"{when.year:04d}-{when.month:02d}",
+        "open": open_at.strftime("%Y-%m-%d %H:%M:%S"),
+        "close": close_at.strftime("%Y-%m-%d %H:%M:%S"),
+        "open_ms": int(open_at.timestamp() * 1000),
+        "close_ms": int(close_at.timestamp() * 1000),
+        "balls": balls,
+    }
+
+
+def banner_bytes(when: Optional[datetime] = None) -> bytes:
+    return (
+        json.dumps(banner_document(when), ensure_ascii=False, indent=2) + "\n"
+    ).encode("utf-8")
+
+
 def evergreen_offers() -> Dict[int, Tuple[int, int, int, int]]:
-    """activity_id -> (kind=6, template_id, start_ms, end_ms=0). One per template."""
+    """activity_id -> (kind=6, template_id, start_ms, end_ms=0). One per template.
+
+    With monthly rotation only the two featured machines are offered.
+    """
+    featured = set(featured_template_ids()) if ball_rotation_enabled() else None
+    open_ms, close_ms = (0, 0)
+    if featured is not None:
+        open_at, close_at = month_bounds()
+        open_ms = int(open_at.timestamp() * 1000)
+        close_ms = int(close_at.timestamp() * 1000)
     out: Dict[int, Tuple[int, int, int, int]] = {}
     seen_tmpl = set()
     for tmpl in sorted(templates()):
+        if featured is not None and tmpl not in featured:
+            continue
         aid, start = canonical_activity_id(tmpl)
         # Keep a single offer per template; prefer earlier insertion order (sorted tmpl).
         if tmpl in seen_tmpl:
@@ -102,9 +188,51 @@ def evergreen_offers() -> Dict[int, Tuple[int, int, int, int]]:
         if aid in out and out[aid][1] != tmpl:
             aid = tmpl
             start = 0
-        out[aid] = (6, tmpl, start or int(time.time() * 1000) - 86400000, 0)
+        if featured is not None:
+            # This calendar month, from local midnight on the 1st until the next 1st.
+            start, end = open_ms, close_ms
+        else:
+            end = 0
+            start = start or int(time.time() * 1000) - 86400000
+        out[aid] = (6, tmpl, start, end)
         seen_tmpl.add(tmpl)
     return out
+
+
+def push_banner_to_online() -> int:
+    """Send the current gacha-ball window to players who are already in game."""
+    try:
+        import server.scene_data as scene_data
+        from network.msg_id import MsgId
+        from utils.activity_state import build_activity_notices
+    except Exception:
+        return 0
+    sent = 0
+    for session in scene_data.get_session():
+        if not getattr(session, "logged_in", False):
+            continue
+        try:
+            notices = build_activity_notices(session.player_id, kinds=(6,))
+            session.send(MsgId.ActivityTurntableDataNotice, notices[6], 0)
+            sent += 1
+        except Exception:
+            continue
+    return sent
+
+
+def ensure_banner_reboot() -> None:
+    """Restart at the next month so online clients load the new pair."""
+    if not ball_rotation_enabled():
+        return
+    from utils import admin_panel
+
+    _open_at, close_at = month_bounds()
+    admin_panel.ensure_job(
+        "gacha-ball-reboot",
+        "reboot",
+        run_at=close_at.timestamp(),
+        enabled=True,
+    )
 
 
 def summarize() -> List[dict]:

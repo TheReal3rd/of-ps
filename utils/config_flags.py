@@ -155,9 +155,13 @@ MANAGED_FLAGS: Dict[str, tuple[str, str]] = {
         "Tunnel",
         "Public hostname or IP of this dedicated server, used only in player WireGuard configs.",
     ),
+    "GACHA_BALL_ROTATE": (
+        "Gacha",
+        "On: the server builds two gacha-ball machines for this month and the launcher downloads that pack. Off: every machine stays open.",
+    ),
     "GACHA_BANNER_ROTATE": (
         "Gacha",
-        "On: two different limited gacha banners are chosen at random and replace the event balls until the next month. Off: the usual banner list.",
+        "On: two different limited character banners replace the fixed event list until next month.",
     ),
 }
 

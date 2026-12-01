@@ -1021,22 +1021,18 @@ _LIFE_REWARDS = None
 def life_reward_index():
     """生活成就奖励登记: {achieve_id: (reward_i_d, 目标次数)}。
 
-    来源(对表验证): Fishing.fish_achieve_rewards / Make.make_achieve_rewards /
-    Spin.spin_achieve_rewards / Handicraft.handicraft_achieve_rewards /
-    LifeGather.life_gather_achieve_rewards —— 均为
-    {achieve_condition_i_d, reward_i_d}, 目标次数取 Achieve.count_param。
+    来源: Config.LIFE_ACHIEVE_LIFE_ITEM_FAMILIES
+    (烹饪 cook_food_quest_rewards、钓鱼、制作、缝纫、手工艺、采集)。
+    每条 {achieve_condition_i_d, reward_i_d}，目标次数取 Achieve.count_param。
     对应成就条件类型为 28(获取[item]xN), 进度由本模块 add(28, match=item) 计数。
     """
     global _LIFE_REWARDS
     if _LIFE_REWARDS is None:
         idx = {}
-        sheets = (
-            ("Fishing", "fishing_info", "fish_achieve_rewards"),
-            ("Make", "make_item", "make_achieve_rewards"),
-            ("Spin", "spin_item", "spin_achieve_rewards"),
-            ("Handicraft", "handicraft_item", "handicraft_achieve_rewards"),
-            ("LifeGather", "life_gather_item", "life_gather_achieve_rewards"),
-        )
+        # Cooking lives on cook_food_quest_rewards. The other life types use
+        # their item-family achieve tables. One list so a family cannot be
+        # claimed with StatusCode_CFG_NOT_FOUND just because it was left out.
+        sheets = tuple(Config.LIFE_ACHIEVE_LIFE_ITEM_FAMILIES.values())
         targets = target_of_all()
         for sheet, sub, key in sheets:
             for row in res.get(sheet, {}).get(sub, {}).get("datas", ()):

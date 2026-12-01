@@ -74,6 +74,16 @@ class Handler(PacketHandler):
         rsp = ActivityTurntableDrawRsp()
         rsp.activity_id = req.activity_id
 
+        from utils import gacha_ball
+
+        if (
+            gacha_ball.ball_rotation_enabled()
+            and req.activity_id not in gacha_ball.evergreen_offers()
+        ):
+            rsp.status = StatusCode.StatusCode_FAIL
+            session.send(MsgId.ActivityTurntableDrawRsp, rsp, packet_id)
+            return
+
         cfg = _turntable_cfg(req.activity_id)
         items = _pool_items(cfg.get("turntable_pool_i_d")) if cfg else ()
         if not items:

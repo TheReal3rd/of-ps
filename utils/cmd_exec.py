@@ -61,6 +61,16 @@ def _resolve_targets(selector, actor=None):
     return [s for s in online if s.player_id == pid]
 
 
+def reboot_for_banner() -> str:
+    """Push the current gacha-ball window, then restart so online clients reload it."""
+    from utils import admin_panel, gacha_ball
+
+    sent = gacha_ball.push_banner_to_online()
+    gacha_ball.ensure_banner_reboot()
+    message = admin_panel.request_soft_reboot()
+    return f"Pushed the gacha banner to {sent} online player(s). {message}"
+
+
 def cmd_exec(cmd: str, actor=None) -> str:
     cmds = cmd.split(" ")
     cmds[:] = [s for s in cmds if s != ""]
@@ -92,6 +102,8 @@ def cmd_exec(cmd: str, actor=None) -> str:
             pending = db.dirty_count()
             db.save("command")
             return f"Saved ({pending} pending writes)."
+        case "reboot":
+            return reboot_for_banner()
         case "mail":
             return mail_cmd(cmds, actor=actor)
         case "gift":

@@ -84,6 +84,9 @@ _DEFAULTS: dict[str, Any] = {
     # and change on the first day of each month.
     "gacha": {
         "rotate_banners": False,
+        # Two gacha-ball machines, chosen for the calendar month, and published
+        # as a content pack the launcher downloads.
+        "rotate_balls": True,
     },
     # When on, logs and handler actions are appended to logs/<date>-log.json.
     "debug": {
@@ -121,6 +124,7 @@ FLAT_KEYS = (
     "GAME_TUNNEL_ENABLED",
     "GAME_TUNNEL_ENDPOINT",
     "GACHA_BANNER_ROTATE",
+    "GACHA_BALL_ROTATE",
     "DEBUG_ENABLED",
 )
 
@@ -232,6 +236,7 @@ def _normalize_game_tunnel(raw: Any) -> dict[str, Any]:
 def _normalize_gacha(raw: Any) -> dict[str, Any]:
     gacha = _merge_section(_DEFAULTS["gacha"], raw)
     gacha["rotate_banners"] = bool(gacha.get("rotate_banners", False))
+    gacha["rotate_balls"] = bool(gacha.get("rotate_balls", True))
     return gacha
 
 
@@ -462,6 +467,7 @@ def as_flat() -> dict[str, Any]:
             (cfg.get("game_tunnel") or {}).get("public_endpoint") or ""
         ),
         "GACHA_BANNER_ROTATE": bool((cfg.get("gacha") or {}).get("rotate_banners", False)),
+        "GACHA_BALL_ROTATE": bool((cfg.get("gacha") or {}).get("rotate_balls", True)),
         "DEBUG_ENABLED": bool((cfg.get("debug") or {}).get("enabled", False)),
     }
 
@@ -537,6 +543,8 @@ def set_flat(name: str, value: Any) -> None:
             tun["public_endpoint"] = str(value or "").strip()
         elif key == "GACHA_BANNER_ROTATE":
             gacha["rotate_banners"] = bool(value)
+        elif key == "GACHA_BALL_ROTATE":
+            gacha["rotate_balls"] = bool(value)
         elif key == "DEBUG_ENABLED":
             dbg["enabled"] = bool(value)
         cfg["discord_report_webhook"] = hook

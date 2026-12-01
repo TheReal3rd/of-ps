@@ -14,6 +14,7 @@ from proto.net_pb2 import (
     PlayerSceneSyncDataNotice,
     PackNotice,
     SceneWeatherChangeNotice,
+    SendActionNotice as _SendActionNotice,
 )
 from network.msg_id import MsgId
 from network.remote_link import rsend
@@ -38,6 +39,24 @@ from utils import weather, item_mgr as items_util, mail_rewards
 from utils.res_loader import res
 
 logger = logging.getLogger(__name__)
+
+# admin is imported lazily (it would be a circular import at module load) but
+# then cached so the per-session/per-action broadcast loops below do not redo
+# the import on every packet. False means "tried and unavailable".
+_admin_cache = None
+
+
+def _admin_util():
+    global _admin_cache
+    if _admin_cache is None:
+        try:
+            from utils import admin as admin_util
+
+            _admin_cache = admin_util
+        except Exception:
+            _admin_cache = False
+    return _admin_cache or None
+
 
 max_tps = Config.SERVER_MAX_TPS
 game_time_seconds = float(Config.INITIAL_GAME_TIME_SECONDS)
@@ -102,12 +121,8 @@ def _dispatch_action(scene_id, channel_id, notice):
     try:
         if notice.from_player_id < 1010000:
             rsend(MsgId.SendActionNotice, notice, [scene_id, channel_id])
-        try:
-            from utils import admin as admin_util
-            from proto.net_pb2 import SendActionNotice as _SAN
-        except Exception:
-            admin_util = None
-            _SAN = None
+        admin_util = _admin_util()
+        _SAN = _SendActionNotice
         for session in get_scene_sessions(scene_id, channel_id):
             if (
                 admin_util is not None
@@ -282,6 +297,7 @@ def notice_sync_loop():
                     if channel
                 }
                 scene_action.clear()
+            admin_util = _admin_util()
             for session in active_sessions:
                 # Client-log sockets and half-open game sockets share this
                 # port and still have the default scene (9999) and no player.
@@ -302,10 +318,9 @@ def notice_sync_loop():
                     ):
                         # Staff [ADMIN]/[MOD] tags are only for other viewers.
                         try:
-                            from utils import admin as admin_util
-                            from proto.net_pb2 import ServerSceneSyncDataNotice as _SSN
-
-                            view = _SSN()
+                            if admin_util is None:
+                                raise RuntimeError("admin unavailable")
+                            view = ServerSceneSyncDataNotice()
                             view.CopyFrom(action_notice)
                             admin_util.decorate_scene_notice_for_viewer(
                                 view, session.player_id
