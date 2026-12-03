@@ -14,6 +14,7 @@ import socket
 import ssl
 import subprocess
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -126,20 +127,230 @@ def _pipe(src: socket.socket, dst: socket.socket, state: dict, src_is_tls: bool)
                     pass
 
 
-def _handle(tls: ssl.SSLSocket, http_addr: tuple[str, int], game_addr: tuple[str, int]) -> None:
-    tls.settimeout(8)
+# One player opens an HTTP stream and a game stream. Both share a relay group
+# instead of receiving their own threads. 200 players is the planned cap.
+_PLAYER_CAPACITY = int(os.environ.get("OF_PLAYER_CAPACITY", "200"))
+_MAX_STREAMS = _PLAYER_CAPACITY * 2
+_GROUP_COUNT = max(1, int(os.environ.get("OF_RELAY_GROUPS", "8")))
+_HANDSHAKE_WORKERS = max(1, int(os.environ.get("OF_RELAY_HANDSHAKES", "8")))
+_active_streams = 0
+_active_lock = threading.Lock()
+
+
+def _acquire_stream() -> bool:
+    global _active_streams
+    with _active_lock:
+        if _active_streams >= _MAX_STREAMS:
+            return False
+        _active_streams += 1
+        return True
+
+
+def _release_stream() -> None:
+    global _active_streams
+    with _active_lock:
+        _active_streams = max(0, _active_streams - 1)
+
+
+class _Stream:
+    __slots__ = (
+        "tls",
+        "remote",
+        "to_remote",
+        "to_tls",
+        "tls_read",
+        "remote_read",
+    )
+
+    def __init__(self, tls: ssl.SSLSocket, remote: socket.socket) -> None:
+        self.tls = tls
+        self.remote = remote
+        self.to_remote = bytearray()
+        self.to_tls = bytearray()
+        self.tls_read = True
+        self.remote_read = True
+
+    def finished(self) -> bool:
+        return (
+            not self.tls_read
+            and not self.to_tls
+            and not self.remote_read
+            and not self.to_remote
+        )
+
+
+class _RelayGroup:
+    """One thread copies bytes for many players."""
+
+    def __init__(self, index: int) -> None:
+        self.index = index
+        self.streams: list[_Stream] = []
+        self.lock = threading.Lock()
+        self.wake_r, self.wake_w = socket.socketpair()
+        self.wake_r.setblocking(False)
+        self.wake_w.setblocking(False)
+        threading.Thread(
+            target=self._run, daemon=True, name=f"relay-group-{index}"
+        ).start()
+
+    def add(self, stream: _Stream) -> None:
+        with self.lock:
+            self.streams.append(stream)
+        try:
+            self.wake_w.send(b"\0")
+        except OSError:
+            pass
+
+    def _run(self) -> None:
+        while True:
+            with self.lock:
+                streams = list(self.streams)
+            readable_set = [self.wake_r]
+            writable_set = []
+            for stream in streams:
+                if stream.tls_read:
+                    readable_set.append(stream.tls)
+                if stream.to_tls:
+                    writable_set.append(stream.tls)
+                if stream.remote_read:
+                    readable_set.append(stream.remote)
+                if stream.to_remote:
+                    writable_set.append(stream.remote)
+            try:
+                readable, writable, _ = select.select(readable_set, writable_set, [], 1.0)
+            except (OSError, ValueError):
+                for stream in streams:
+                    stream.tls_read = False
+                    stream.remote_read = False
+                    stream.to_tls.clear()
+                    stream.to_remote.clear()
+                self._drop_closed(streams)
+                continue
+            if self.wake_r in readable:
+                try:
+                    self.wake_r.recv(65536)
+                except OSError:
+                    pass
+            for stream in streams:
+                try:
+                    self._pump(stream, readable, writable)
+                except OSError:
+                    stream.tls_read = False
+                    stream.remote_read = False
+                    stream.to_tls.clear()
+                    stream.to_remote.clear()
+            self._drop_closed(streams)
+
+    def _pump(self, stream: _Stream, readable, writable) -> None:
+        if stream.tls in readable and stream.tls_read:
+            self._read_tls(stream)
+        if stream.remote in readable and stream.remote_read:
+            self._read_plain(stream)
+        if stream.tls in writable and stream.to_tls:
+            self._write_tls(stream)
+        if stream.remote in writable and stream.to_remote:
+            self._write_plain(stream)
+
+    def _read_tls(self, stream: _Stream) -> None:
+        try:
+            chunk = stream.tls.recv(65536)
+        except (ssl.SSLWantReadError, ssl.SSLWantWriteError):
+            return
+        if not chunk:
+            stream.tls_read = False
+            self._half_close(stream.remote)
+            return
+        stream.to_remote.extend(chunk)
+
+    def _read_plain(self, stream: _Stream) -> None:
+        try:
+            chunk = stream.remote.recv(65536)
+        except BlockingIOError:
+            return
+        if not chunk:
+            stream.remote_read = False
+            self._half_close(stream.tls)
+            return
+        stream.to_tls.extend(chunk)
+
+    def _write_tls(self, stream: _Stream) -> None:
+        try:
+            sent = stream.tls.send(stream.to_tls)
+        except (ssl.SSLWantReadError, ssl.SSLWantWriteError):
+            return
+        if sent:
+            del stream.to_tls[:sent]
+        if not stream.remote_read and not stream.to_tls:
+            self._half_close(stream.tls)
+
+    def _write_plain(self, stream: _Stream) -> None:
+        try:
+            sent = stream.remote.send(stream.to_remote)
+        except BlockingIOError:
+            return
+        if sent:
+            del stream.to_remote[:sent]
+        if not stream.tls_read and not stream.to_remote:
+            self._half_close(stream.remote)
+
+    def _half_close(self, sock: socket.socket) -> None:
+        try:
+            sock.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    def _drop_closed(self, streams: list[_Stream]) -> None:
+        done = [stream for stream in streams if stream.finished()]
+        if not done:
+            return
+        with self.lock:
+            for stream in done:
+                if stream in self.streams:
+                    self.streams.remove(stream)
+        for stream in done:
+            for sock in (stream.tls, stream.remote):
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            _release_stream()
+
+
+def _least_loaded(groups: list[_RelayGroup]) -> _RelayGroup:
+    def size(group: _RelayGroup) -> int:
+        with group.lock:
+            return len(group.streams)
+
+    return min(groups, key=size)
+
+
+def _handshake(
+    client: socket.socket,
+    ctx: ssl.SSLContext,
+    http_addr: tuple[str, int],
+    game_addr: tuple[str, int],
+    groups: list[_RelayGroup],
+) -> None:
     try:
+        client.settimeout(10)
+        tls = ctx.wrap_socket(client, server_side=True)
+        tls.settimeout(8)
         role = tls.recv(1)
-    except OSError:
-        tls.close()
+    except (ssl.SSLError, OSError) as exc:
+        logger.debug("Game relay handshake closed: %s", exc)
+        try:
+            client.close()
+        except OSError:
+            pass
+        _release_stream()
         return
-    tls.settimeout(None)
     if role == b"P":
         try:
             tls.sendall(b"OK")
         except OSError:
             pass
         tls.close()
+        _release_stream()
         return
     if role == b"H":
         target = http_addr
@@ -147,24 +358,23 @@ def _handle(tls: ssl.SSLSocket, http_addr: tuple[str, int], game_addr: tuple[str
         target = game_addr
     else:
         tls.close()
+        _release_stream()
         return
     try:
         remote = socket.create_connection(target, timeout=5)
     except OSError:
         logger.warning("relay cannot reach %s:%s", target[0], target[1])
         tls.close()
+        _release_stream()
         return
     remote.settimeout(None)
+    remote.setblocking(False)
     tls.setblocking(False)
-    state = {
-        "lock": threading.Lock(),
-        "done": 0,
-        "socks": (tls, remote),
-        "tls": tls,
-        "ssl_lock": threading.Lock(),
-    }
-    threading.Thread(target=_pipe, args=(tls, remote, state, True), daemon=True).start()
-    threading.Thread(target=_pipe, args=(remote, tls, state, False), daemon=True).start()
+    try:
+        remote.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+    _least_loaded(groups).add(_Stream(tls, remote))
 
 
 def start() -> None:
@@ -192,13 +402,20 @@ def start() -> None:
             server.close()
             return
         server.listen(128)
+        groups = [_RelayGroup(index) for index in range(_GROUP_COUNT)]
+        handshakes = ThreadPoolExecutor(
+            max_workers=_HANDSHAKE_WORKERS, thread_name_prefix="relay-hs"
+        )
         logger.info(
-            "Game relay TLS on 0.0.0.0:%s -> http %s:%s, game %s:%s. Fingerprint %s",
+            "Game relay TLS on 0.0.0.0:%s -> http %s:%s, game %s:%s. "
+            "%s players share %s relay groups. Fingerprint %s",
             RELAY_PORT,
             http_addr[0],
             http_addr[1],
             game_addr[0],
             game_addr[1],
+            _PLAYER_CAPACITY,
+            _GROUP_COUNT,
             fingerprint(cert),
         )
         while True:
@@ -206,13 +423,13 @@ def start() -> None:
                 client, _addr = server.accept()
             except OSError:
                 break
-            try:
-                tls = ctx.wrap_socket(client, server_side=True)
-            except ssl.SSLError:
-                client.close()
+            if not _acquire_stream():
+                logger.warning("Game relay is full (%s streams)", _MAX_STREAMS)
+                try:
+                    client.close()
+                except OSError:
+                    pass
                 continue
-            threading.Thread(
-                target=_handle, args=(tls, http_addr, game_addr), daemon=True
-            ).start()
+            handshakes.submit(_handshake, client, ctx, http_addr, game_addr, groups)
 
     threading.Thread(target=_serve, name="game-relay", daemon=True).start()

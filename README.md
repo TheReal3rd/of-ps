@@ -34,7 +34,7 @@ Original join path is mitmproxy (`Redirect.py`) on the player PC. This fork does
 - Admin commands, announcements, schedules, mail, and player actions are on port `21110`.
 - `/give all` grants bag items, then unlocks every chat sticker and every emote.
 - Photos are stored and served at their original size from `/cn_prod_main`.
-- Two gacha-ball machines are chosen for the current calendar month. Their open time is local midnight on the 1st and their close time is local midnight on the next 1st. The launcher downloads that banner. A scheduled `reboot` at the month change pushes the new window to players who are still online, then restarts the server. Plaza likes and a JSON debug log (`logs/YYYY-MM-DD-log.json`) are controlled from `server_options.json`.
+- Two gacha-ball machines are chosen for the current calendar month. Their open time is local midnight on the 1st and their close time is local midnight on the next 1st. The launcher downloads that banner. A scheduled `reboot` at the month change pushes the new window to players who are still online, then restarts the server. Plaza likes are controlled from `server_options.json`. A JSON log is written by default to `logs/YYYY-MM-DD-log.json`.
 - TLS for the HTTP login port stays off unless `server_options.json` turns it on. Game files are not given HTTPS URLs.
 
 ## Layout

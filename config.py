@@ -28,8 +28,13 @@ class Config:
     GAME_SERVER_IP = os.environ.get("OF_GAME_BIND", "0.0.0.0")  # listen
     GAME_SERVER_PORT = int(os.environ.get("OF_GAME_PORT", "11033"))
 
-    # More session/packet workers so one heavy login cannot starve everyone.
-    SESSION_POOL_MAX_WORKERS = int(os.environ.get("OF_SESSION_WORKERS", "64"))
+    # About 200 players. Session workers are a fixed pool (reused as people
+    # leave), not a new thread per connection. Sends share SEND_GROUPS threads.
+    PLAYER_CAPACITY = int(os.environ.get("OF_PLAYER_CAPACITY", "200"))
+    SESSION_POOL_MAX_WORKERS = int(
+        os.environ.get("OF_SESSION_WORKERS", str(PLAYER_CAPACITY))
+    )
+    SEND_GROUPS = int(os.environ.get("OF_SEND_GROUPS", "8"))
     PACKET_POOL_MAX_WORKERS = int(os.environ.get("OF_PACKET_WORKERS", "48"))
     # Dedicated pool for new-player seeding / heavy login DB work.
     LOGIN_POOL_MAX_WORKERS = int(os.environ.get("OF_LOGIN_WORKERS", "4"))

@@ -89,8 +89,9 @@ _DEFAULTS: dict[str, Any] = {
         "rotate_balls": True,
     },
     # When on, logs and handler actions are appended to logs/<date>-log.json.
+    # On by default so the logs folder exists from the first boot.
     "debug": {
-        "enabled": False,
+        "enabled": True,
     },
 }
 
@@ -242,7 +243,7 @@ def _normalize_gacha(raw: Any) -> dict[str, Any]:
 
 def _normalize_debug(raw: Any) -> dict[str, Any]:
     dbg = _merge_section(_DEFAULTS["debug"], raw)
-    dbg["enabled"] = bool(dbg.get("enabled", False))
+    dbg["enabled"] = bool(dbg.get("enabled", True))
     return dbg
 
 
@@ -423,8 +424,8 @@ def game_tunnel() -> dict[str, Any]:
 def debug_enabled() -> bool:
     dbg = load().get("debug") or {}
     if not isinstance(dbg, dict):
-        return False
-    return bool(dbg.get("enabled", False))
+        return True
+    return bool(dbg.get("enabled", True))
 
 
 def as_flat() -> dict[str, Any]:
@@ -468,7 +469,7 @@ def as_flat() -> dict[str, Any]:
         ),
         "GACHA_BANNER_ROTATE": bool((cfg.get("gacha") or {}).get("rotate_banners", False)),
         "GACHA_BALL_ROTATE": bool((cfg.get("gacha") or {}).get("rotate_balls", True)),
-        "DEBUG_ENABLED": bool((cfg.get("debug") or {}).get("enabled", False)),
+        "DEBUG_ENABLED": bool((cfg.get("debug") or {}).get("enabled", True)),
     }
 
 

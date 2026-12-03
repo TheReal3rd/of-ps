@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -892,7 +893,10 @@ class _Handler(BaseHTTPRequestHandler):
         return self.headers.get("Cookie", "")
 
     def _read_form(self) -> dict[str, str]:
-        length = int(self.headers.get("Content-Length") or "0")
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except (TypeError, ValueError):
+            return {}
         if length < 0 or length > 262144:
             return {}
         raw = self.rfile.read(length).decode("utf-8", errors="replace")
@@ -1072,7 +1076,10 @@ def _add_job(form: dict) -> str:
         command = command[1:]
     if not command or len(command) > 2000:
         return "Enter a command to schedule."
-    every_min = int(form.get("every_min") or "0")
+    try:
+        every_min = int(form.get("every_min") or "0")
+    except (TypeError, ValueError):
+        return "Repeat interval must be a whole number of minutes."
     run_at = _parse_when(str(form.get("run_at") or ""))
     if every_min <= 0 and run_at <= 0:
         return "Pick a time or a repeat interval."
@@ -1110,6 +1117,9 @@ def stop() -> None:
     _stop.set()
     if server is None:
         return
+    pool = getattr(server, "pool", None)
+    if pool is not None:
+        pool.shutdown(wait=False, cancel_futures=True)
     try:
         server.shutdown()
     except Exception:
@@ -1131,6 +1141,28 @@ def status_line() -> str:
     )
 
 
+class _PooledAdminServer(ThreadingHTTPServer):
+    """Reuse a small worker pool instead of starting a thread per request."""
+
+    def __init__(self, server_address, request_handler) -> None:
+        super().__init__(server_address, request_handler)
+        workers = int(os.environ.get("OF_ADMIN_WORKERS", "16"))
+        self.pool = ThreadPoolExecutor(
+            max_workers=max(1, workers), thread_name_prefix="admin-http"
+        )
+
+    def process_request(self, request, client_address) -> None:
+        self.pool.submit(self._finish, request, client_address)
+
+    def _finish(self, request, client_address) -> None:
+        try:
+            self.finish_request(request, client_address)
+        except Exception:
+            self.handle_error(request, client_address)
+        finally:
+            self.shutdown_request(request)
+
+
 def start() -> None:
     """Listen on the admin port. Safe to call once after the database is up."""
     global _server, _started
@@ -1145,7 +1177,7 @@ def start() -> None:
         logger.error("Admin panel port %s is a game port. Set OF_ADMIN_PORT to another port.", port)
         return
     try:
-        server = ThreadingHTTPServer((host, port), _Handler)
+        server = _PooledAdminServer((host, port), _Handler)
     except OSError as exc:
         logger.error("Admin panel cannot listen on %s:%s: %s", host, port, exc)
         return

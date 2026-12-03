@@ -27,8 +27,11 @@ class Handler(PacketHandler):
 
         rsp = VerifyLoginTokenRsp()
         rsp.status = StatusCode.StatusCode_OK
-        if not req.sdk_uid:
-            req.sdk_uid = "9000000"
+        # A blank id used to become user 9000000. That is not a login.
+        if not str(req.sdk_uid or "").strip():
+            rsp.status = StatusCode.StatusCode_FAIL
+            session.send(MsgId.VerifyLoginTokenRsp, rsp, packet_id)
+            return
         _uid = db.get_user_id(req.sdk_uid)
         try:
             user_id = int(_uid)

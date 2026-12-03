@@ -208,6 +208,17 @@ def install() -> None:
         handler = _FileLogHandler(level=logging.DEBUG)
         root.addHandler(handler)
     _installed = True
+    if enabled():
+        # Create the folder at boot, before the first handler action arrives.
+        _log_dir().mkdir(parents=True, exist_ok=True)
+        event(
+            {
+                "kind": "log",
+                "level": "INFO",
+                "logger": "debug_log",
+                "message": "Logging started",
+            }
+        )
 
 
 def _start_writer() -> None:

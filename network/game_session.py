@@ -55,6 +55,8 @@ class GameSession:
         "_seq_id",
         # 预分配的临时 buffer
         "_write_head_buf",
+        "_out_buf",
+        "_head_proto",
         # 玩家状态
         "player_id",
         "player_name",
@@ -108,6 +110,8 @@ class GameSession:
         self._send_event = Event()
 
         self._write_head_buf = bytearray(128)
+        self._out_buf = bytearray(65536)
+        self._head_proto = PacketHead()
 
         self._seq_id = 1
 
@@ -163,10 +167,9 @@ class GameSession:
                     pass
 
     def run(self):
-        self._send_thread = Thread(
-            target=self._send_loop, daemon=True, name=f"sender-{self.address}"
-        )
-        self._send_thread.start()
+        # Outbound bytes are flushed by the shared send groups, not a thread
+        # named after this player.
+        send_hub().register(self)
 
         sock = self.socket
 
@@ -237,12 +240,24 @@ class GameSession:
 
         while pos + 2 <= end:
             hlen = _HEADER_STRUCT.unpack_from(buf, pos)[0]
+            # A real PacketHead is a few dozen bytes. A huge or empty length is
+            # not a client frame; drop the socket instead of buffering it.
+            if hlen == 0 or hlen > 8192:
+                self.close()
+                return
             hend = pos + 2 + hlen
             if hend > end:
                 break
 
             head = PacketHead()
-            head.ParseFromString(bytes(self._recv_mv[pos + 2 : hend]))
+            try:
+                head.ParseFromString(bytes(self._recv_mv[pos + 2 : hend]))
+            except Exception:
+                self.close()
+                return
+            if head.body_len < 0 or head.body_len > self._RECV_BUF_MAX:
+                self.close()
+                return
 
             msg_id = head.msg_id
             if msg_id not in Config.DEBUG_PACKET_PASS:
@@ -314,93 +329,67 @@ class GameSession:
             # 队列之前为空时才设置事件, 减少syscall
             if len(self._send_queue) == 1:
                 self._send_event.set()
+        send_hub().wake(self)
 
-    def _send_loop(self):
-        sock = self.socket
-        queue = self._send_queue
-        lock = self._send_lock
-        event = self._send_event
+    def _flush_outbound(self) -> bool:
+        """Send one batch. True if this session should stay in its send group."""
+        tasks = []
+        with self._send_lock:
+            while self._send_queue and len(tasks) < self._SEND_BATCH_LIMIT:
+                tasks.append(self._send_queue.popleft())
+            if not self._send_queue:
+                self._send_event.clear()
+        if not tasks:
+            return self.running or bool(self._send_queue)
+        self._write_tasks(tasks)
+        return self.running or bool(self._send_queue)
 
-        # 减少内存碎片
-        out_buf = bytearray(65536)
-
-        # 避免频繁创建销毁
-        head_proto = PacketHead()
-
-        while self.running:
-            event.wait()
-            tasks = []
-            with lock:
-                # 一次性取空,减少锁竞争
-                while queue and len(tasks) < self._SEND_BATCH_LIMIT:
-                    tasks.append(queue.popleft())
-
-                if not queue:
-                    event.clear()
-                else:
-                    pass
-
-            if not tasks:
-                continue
-
-            current_offset = 0
-
-            for task in tasks:
-                body = task.data
+    def _write_tasks(self, tasks) -> None:
+        out_buf = self._out_buf
+        head_proto = self._head_proto
+        current_offset = 0
+        for task in tasks:
+            body = task.data
+            body_len = len(body)
+            flag = 0
+            if body_len > _COMPRESS_THRESHOLD:
+                flag = 1
+                body = snappy.compress_raw(body)
                 body_len = len(body)
-
-                flag = 0
-                if body_len > _COMPRESS_THRESHOLD:
-                    flag = 1
-                    body = snappy.compress_raw(body)
-                    body_len = len(body)
-
-                head_proto.Clear()
-                head_proto.msg_id = task.msg_id
-                if task.packet_id:
-                    head_proto.packet_id = task.packet_id
-                head_proto.flag = flag
-                head_proto.body_len = body_len
-
-                if task.msg_id in _NOSEQ_CMDS:
-                    head_proto.seq_id = 0
-                else:
-                    head_proto.seq_id = self._seq_id
-                    self._seq_id += 1
-
-                h_data = head_proto.SerializeToString()
-                h_len = len(h_data)
-
-                total_pkt_len = 2 + h_len + body_len
-
-                required_size = current_offset + total_pkt_len
-                if required_size > len(out_buf):
-                    new_size = max(len(out_buf) * 2, required_size + 8192)
-                    new_buf = bytearray(new_size)
-                    new_buf[:current_offset] = out_buf[:current_offset]
-                    out_buf = new_buf
-
-                _HEADER_STRUCT.pack_into(out_buf, current_offset, h_len)
-
-                out_buf[current_offset + 2 : current_offset + 2 + h_len] = h_data
-
-                body_start = current_offset + 2 + h_len
-                out_buf[body_start : body_start + body_len] = body
-
-                current_offset += total_pkt_len
-
-            # 批量发送 IO
-            if current_offset > 0:
-                try:
-                    # memoryview 避免切片复制
-                    sock.sendall(memoryview(out_buf)[:current_offset])
-                except OSError:
-                    self.close()
-                    break
-                except Exception as e:
-                    logger.error(f"Send loop error: {e}")
-                    self.close()
-                    break
+            head_proto.Clear()
+            head_proto.msg_id = task.msg_id
+            if task.packet_id:
+                head_proto.packet_id = task.packet_id
+            head_proto.flag = flag
+            head_proto.body_len = body_len
+            if task.msg_id in _NOSEQ_CMDS:
+                head_proto.seq_id = 0
+            else:
+                head_proto.seq_id = self._seq_id
+                self._seq_id += 1
+            h_data = head_proto.SerializeToString()
+            h_len = len(h_data)
+            total_pkt_len = 2 + h_len + body_len
+            required_size = current_offset + total_pkt_len
+            if required_size > len(out_buf):
+                new_size = max(len(out_buf) * 2, required_size + 8192)
+                new_buf = bytearray(new_size)
+                new_buf[:current_offset] = out_buf[:current_offset]
+                out_buf = new_buf
+                self._out_buf = out_buf
+            _HEADER_STRUCT.pack_into(out_buf, current_offset, h_len)
+            out_buf[current_offset + 2 : current_offset + 2 + h_len] = h_data
+            body_start = current_offset + 2 + h_len
+            out_buf[body_start : body_start + body_len] = body
+            current_offset += total_pkt_len
+        if current_offset > 0:
+            try:
+                self.socket.sendall(memoryview(out_buf)[:current_offset])
+            except OSError:
+                self.close()
+            except Exception as exc:
+                logger.error("Send error: %s", exc)
+                self.close()
 
     def close(self):
         # Idempotent teardown. Must NOT early-return on `not self.running`:
@@ -412,6 +401,10 @@ class GameSession:
         self.running = False
         self._send_event.set()
         try:
+            send_hub().wake(self)
+        except Exception:
+            pass
+        try:
             self.socket.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
@@ -419,3 +412,71 @@ class GameSession:
             self.socket.close()
         except OSError:
             pass
+
+
+class _SendHub:
+    """A few threads flush every player's outbound queue.
+
+    Players are spread across the groups by identity and stay there until they
+    disconnect, so the thread count does not grow with the number of players.
+    """
+
+    def __init__(self, groups: int) -> None:
+        self.groups = max(1, groups)
+        self._members: list[list[GameSession]] = [[] for _ in range(self.groups)]
+        self._locks = [Lock() for _ in range(self.groups)]
+        self._events = [Event() for _ in range(self.groups)]
+        for index in range(self.groups):
+            Thread(
+                target=self._run,
+                args=(index,),
+                daemon=True,
+                name=f"sender-{index}",
+            ).start()
+
+    def _index(self, session: GameSession) -> int:
+        return id(session) % self.groups
+
+    def register(self, session: GameSession) -> None:
+        index = self._index(session)
+        with self._locks[index]:
+            if session not in self._members[index]:
+                self._members[index].append(session)
+        self._events[index].set()
+
+    def wake(self, session: GameSession) -> None:
+        self._events[self._index(session)].set()
+
+    def _run(self, index: int) -> None:
+        event = self._events[index]
+        while True:
+            event.wait()
+            event.clear()
+            with self._locks[index]:
+                members = list(self._members[index])
+            for session in members:
+                try:
+                    session._flush_outbound()
+                except Exception:
+                    logger.exception("send group failed")
+                    session.running = False
+            with self._locks[index]:
+                self._members[index] = [
+                    session
+                    for session in self._members[index]
+                    if session.running or session._send_queue
+                ]
+                if any(session._send_queue for session in self._members[index]):
+                    event.set()
+
+
+_hub: _SendHub | None = None
+_hub_lock = Lock()
+
+
+def send_hub() -> _SendHub:
+    global _hub
+    with _hub_lock:
+        if _hub is None:
+            _hub = _SendHub(Config.SEND_GROUPS)
+        return _hub
